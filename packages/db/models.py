@@ -111,6 +111,7 @@ class Book(Base):
 class User(Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True, index=True)
+    auth_user_id = Column(String, unique=True, nullable=True, index=True)  # Maps to Supabase auth.users(id)
     org_id = Column(Integer, ForeignKey("organizations.id"))
     email = Column(String, unique=True, index=True)
     username = Column(String, unique=True, index=True)
@@ -214,7 +215,13 @@ class MarketplaceConnection(Base):
     __tablename__ = "marketplace_connections"
     id = Column(Integer, primary_key=True)
     org_id = Column(Integer, ForeignKey("organizations.id"))
-    platform = Column(Enum(MarketplaceType))
+    platform = Column(
+        Enum(
+            MarketplaceType,
+            name="marketplacetype",
+            values_callable=lambda obj: [e.value for e in obj],
+        )
+    )
     connection_status = Column(String, default="active")  # active, disconnected, error
     api_config = Column(JSON)  # Stores tokens, shop IDs, etc.
     settings = Column(JSON)  # Auto-sync, cost calculation rules

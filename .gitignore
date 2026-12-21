@@ -23,6 +23,7 @@ Thumbs.db
 *.db
 *.sqlite
 /packages/db/droplab.db
+supabase/.temp/
 
 # Build & Logs
 **/dist/

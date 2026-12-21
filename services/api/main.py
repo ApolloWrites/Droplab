@@ -17,6 +17,7 @@ from db import (
     Base,
     engine,
     get_db,
+    IS_SQLITE,
     User,
     Design,
     Product,
@@ -39,8 +40,9 @@ from db import (
     AppConfig,
 )
 
-# Create the database tables
-Base.metadata.create_all(bind=engine)
+# Auto-create tables for local SQLite; Supabase Postgres is managed via supabase/migrations/
+if IS_SQLITE and os.getenv("SKIP_AUTO_CREATE_TABLES", "false").lower() != "true":
+    Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="DropLab API")
 
