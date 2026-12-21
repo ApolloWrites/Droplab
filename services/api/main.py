@@ -10,7 +10,7 @@ from typing import List, Optional
 # Add the packages directory to sys.path so we can import our shared db
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../packages")))
 
-from db import Base, engine, get_db, User, Design, Product, Organization, SubscriptionPlan, AICreditTransaction, DesignShare, World, Brand, Character, Outfit, Book, Emote
+from db import Base, engine, get_db, User, Design, Product, Organization, SubscriptionPlan, AICreditTransaction, DesignShare, World, Brand, Character, Outfit, Book, Emote, MarketplaceType, MarketplaceConnection, MarketplaceListing, ResearchLog, AuditLedger, AssetStorage, AppConfig
 
 # Create the database tables
 Base.metadata.create_all(bind=engine)
@@ -63,7 +63,10 @@ async def generate_logo(request: ImageGenerationRequest, db: Session = Depends(g
         )
 
     # 3. MOCK AI GENERATION
-    mock_image_url = f"https://placehold.co/512x512?text={request.prompt.replace(' ', '+')}"
+    from ai_worker.orchestrator import orchestrator, AIRequest
+    ai_response = await orchestrator.generate_image(
+        AIRequest(prompt=request.prompt, user_id=request.user_id, org_id=org.id, context_type="logo")
+    )
     
     # 4. Deduct Credits & Record Transaction
     org.ai_credit_balance -= CREDIT_COST
@@ -75,13 +78,23 @@ async def generate_logo(request: ImageGenerationRequest, db: Session = Depends(g
     )
     db.add(transaction)
 
+    # 4b. Record to Audit Ledger (Hardened)
+    audit = AuditLedger(
+        org_id=org.id,
+        user_id=user.id,
+        action_type="image_gen",
+        credit_cost=CREDIT_COST,
+        details={"prompt": request.prompt, "type": "logo"}
+    )
+    db.add(audit)
+
     # 5. Save Design
     new_design = Design(
         user_id=user.id,
         org_id=org.id,
         title=f"Logo: {request.prompt[:20]}...",
         prompt=request.prompt,
-        image_url=mock_image_url,
+        image_url=ai_response["image_url"],
         status="pending_approval" if user.require_approval else "approved"
     )
     
@@ -325,6 +338,17 @@ async def create_character(request: CharacterCreate, db: Session = Depends(get_d
         ai_metadata={"seed": "static-seed-for-testing"} # In real app, pull from AI response
     )
     db.add(new_char)
+    
+    # 3b. Audit Record
+    audit = AuditLedger(
+        org_id=request.org_id,
+        user_id=request.user_id,
+        action_type="image_gen",
+        credit_cost=1,
+        details={"prompt": request.description, "type": "character", "name": request.name}
+    )
+    db.add(audit)
+    
     db.commit()
     db.refresh(new_char)
     
@@ -350,6 +374,17 @@ async def preview_outfit(request: CharacterActionRequest, db: Session = Depends(
     # 2. Create a temporary 'preview' outfit
     preview = Outfit(character_id=request.character_id, name=request.prompt, image_url=ai_response["image_url"], status="preview")
     db.add(preview)
+    
+    # 2b. Audit Record
+    audit = AuditLedger(
+        org_id=request.org_id,
+        user_id=request.user_id,
+        action_type="image_gen",
+        credit_cost=1,
+        details={"prompt": request.prompt, "type": "outfit_preview", "character_id": request.character_id}
+    )
+    db.add(audit)
+    
     db.commit()
     db.refresh(preview)
     return preview
@@ -471,8 +506,33 @@ async def illustrate_chapter(request: IllustrationRequest, db: Session = Depends
     # 3. Save Illustration to the Chapter
     book.content["chapters"][request.chapter_index]["illustration_url"] = ai_response["image_url"]
     
+    # 3b. Audit Record
+    audit = AuditLedger(
+        org_id=request.org_id,
+        user_id=request.user_id,
+        action_type="image_gen",
+        credit_cost=1,
+        details={"prompt": request.prompt, "type": "book_illustration", "book_id": request.book_id}
+    )
+    db.add(audit)
+
     from sqlalchemy.orm.attributes import flag_modified
     flag_modified(book, "content")
     db.commit()
     
     return {"image_url": ai_response["image_url"]}
+
+@app.get("/org/{org_id}/audit-ledger")
+async def get_audit_ledger(org_id: int, db: Session = Depends(get_db)):
+    logs = db.query(AuditLedger).filter(AuditLedger.org_id == org_id).order_by(AuditLedger.timestamp.desc()).limit(100).all()
+    return logs
+
+@app.get("/user/{user_id}/config")
+async def get_user_config(user_id: int, db: Session = Depends(get_db)):
+    config = db.query(AppConfig).filter(AppConfig.user_id == user_id).first()
+    if not config:
+        config = AppConfig(user_id=user_id, ui_settings={"theme": "light"}, adult_mode_enabled=False)
+        db.add(config)
+        db.commit()
+        db.refresh(config)
+    return config

@@ -170,6 +170,40 @@ class Group(Base):
     
     members = relationship("User", secondary="group_members")
 
+class AssetStorage(Base):
+    __tablename__ = "asset_storage"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    storage_path = Column(String) # Path in Supabase bucket
+    original_url = Column(String, nullable=True) # Source AI URL
+    asset_type = Column(String) # "outfit", "book_illustration", "snapshot", "design"
+    created_at = Column(DateTime, default=datetime.utcnow)
+    
+    user = relationship("User")
+
+class AuditLedger(Base):
+    __tablename__ = "audit_ledger"
+    id = Column(Integer, primary_key=True)
+    org_id = Column(Integer, ForeignKey("organizations.id"))
+    user_id = Column(Integer, ForeignKey("users.id"))
+    action_type = Column(String) # "image_gen", "story_gen", "listing_push"
+    credit_cost = Column(Integer)
+    details = Column(JSON) # Store prompt, parameters, or vendor ID
+    timestamp = Column(DateTime, default=datetime.utcnow)
+    
+    organization = relationship("Organization")
+    user = relationship("User")
+
+class AppConfig(Base):
+    __tablename__ = "app_configs"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), unique=True)
+    ui_settings = Column(JSON, default=dict) # Theme, view preferences
+    parental_controls = Column(JSON, default=dict) # Scoped approval rules
+    adult_mode_enabled = Column(Boolean, default=False)
+    
+    user = relationship("User")
+
 class GroupMember(Base):
     __tablename__ = "group_members"
     user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
