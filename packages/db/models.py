@@ -28,6 +28,7 @@ class Organization(Base):
     plan = relationship("SubscriptionPlan")
     brands = relationship("Brand", back_populates="organization")
     worlds = relationship("World", back_populates="organization")
+    marketplaces = relationship("MarketplaceConnection", back_populates="organization")
 
 class World(Base):
     __tablename__ = "worlds"
@@ -110,6 +111,9 @@ class User(Base):
     role = Column(String, default=UserRole.CREATOR.value)
     require_approval = Column(Boolean, default=True)
     is_active = Column(Boolean, default=True)
+    last_research_at = Column(DateTime, nullable=True)
+    age = Column(Integer, nullable=True)
+    interests = Column(JSON, default=list) # e.g. ["coloring books", "stickers"]
     
     organization = relationship("Organization", back_populates="users", foreign_keys=[org_id])
     designs = relationship("Design", back_populates="user")
@@ -155,12 +159,16 @@ class Product(Base):
     __tablename__ = "products"
     id = Column(Integer, primary_key=True, index=True)
     design_id = Column(Integer, ForeignKey("designs.id"))
-    product_type = Column(String)
+    product_type = Column(String) # "t-shirt", "mug", "book"
     pod_template_id = Column(String)
+    vendor_id = Column(Integer, ForeignKey("marketplace_connections.id"), nullable=True)
     base_cost = Column(Float)
     retail_price = Column(Float)
+    capability_metadata = Column(JSON) # Stores print areas: ["front", "back", "left_sleeve"]
     
     design = relationship("Design", back_populates="products")
+    listings = relationship("MarketplaceListing", back_populates="product")
+    listings = relationship("MarketplaceListing", back_populates="product")
 
 class Group(Base):
     __tablename__ = "groups"
@@ -170,7 +178,59 @@ class Group(Base):
     
     members = relationship("User", secondary="group_members")
 
+class MarketplaceType(enum.Enum):
+    ETSY = "etsy"
+    AMAZON = "amazon"
+    EBAY = "ebay"
+    TIKTOK = "tiktok"
+    SHOPIFY = "shopify"
+    WOOCOMMERCE = "woocommerce"
+    WIX = "wix"
+    SQUARESPACE = "squarespace"
+    AMAZON_KDP = "amazon_kdp"
+    AMAZON_MERCH = "amazon_merch"
+    REDBUBBLE = "redbubble"
+    TEEPUBLIC = "teepublic"
+    PRINTIFY = "printify"
+    PRINTFUL = "printful"
+    OTHER = "other"
+
+class MarketplaceConnection(Base):
+    __tablename__ = "marketplace_connections"
+    id = Column(Integer, primary_key=True)
+    org_id = Column(Integer, ForeignKey("organizations.id"))
+    platform = Column(Enum(MarketplaceType))
+    connection_status = Column(String, default="active") # active, disconnected, error
+    api_config = Column(JSON) # Stores tokens, shop IDs, etc.
+    settings = Column(JSON) # Auto-sync, cost calculation rules
+    created_at = Column(DateTime, default=datetime.utcnow)
+    
+    organization = relationship("Organization", back_populates="marketplaces")
+
+class MarketplaceListing(Base):
+    __tablename__ = "marketplace_listings"
+    id = Column(Integer, primary_key=True)
+    product_id = Column(Integer, ForeignKey("products.id"))
+    connection_id = Column(Integer, ForeignKey("marketplace_connections.id"))
+    external_id = Column(String) # The ID on Etsy/Amazon/etc.
+    listing_url = Column(String)
+    status = Column(String, default="active") # active, ended, draft
+    sync_logs = Column(JSON)
+    
+    product = relationship("Product", back_populates="listings")
+    connection = relationship("MarketplaceConnection")
+
 class GroupMember(Base):
     __tablename__ = "group_members"
     user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
     group_id = Column(Integer, ForeignKey("groups.id"), primary_key=True)
+
+class ResearchLog(Base):
+    __tablename__ = "research_logs"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    query = Column(String, nullable=True) # None for daily auto-run
+    results = Column(JSON) # The AI's research output
+    timestamp = Column(DateTime, default=datetime.utcnow)
+    
+    user = relationship("User")

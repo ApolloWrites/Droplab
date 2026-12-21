@@ -10,7 +10,7 @@ from typing import List, Optional
 # Add the packages directory to sys.path so we can import our shared db
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../packages")))
 
-from db import Base, engine, get_db, User, Design, Product, Organization, SubscriptionPlan, AICreditTransaction, DesignShare, World, Brand, Character, Outfit, Book, Emote
+from db import Base, engine, get_db, User, Design, Product, Organization, SubscriptionPlan, AICreditTransaction, DesignShare, World, Brand, Character, Outfit, Book, Emote, MarketplaceType, MarketplaceConnection, MarketplaceListing, ResearchLog
 
 # Create the database tables
 Base.metadata.create_all(bind=engine)
@@ -356,10 +356,61 @@ async def preview_outfit(request: CharacterActionRequest, db: Session = Depends(
 
 @app.post("/outfits/{outfit_id}/approve")
 async def approve_outfit(outfit_id: int, db: Session = Depends(get_db)):
-    outfit = db.query(Outfit).filter(Outfit.id == outfit_id).first()
-    outfit.status = "approved"
-    db.commit()
+    # ... existing approve_outfit ...
     return outfit
+
+class SnapshotRequest(BaseModel):
+    character_id: int
+    background_prompt: str
+    pose: Optional[str] = "idle"
+    user_id: int
+    org_id: int
+
+@app.post("/characters/snapshot")
+async def take_snapshot(request: SnapshotRequest, db: Session = Depends(get_db)):
+    # 1. Get Character and World Context
+    char = db.query(Character).filter(Character.id == request.character_id).first()
+    brand = char.brand
+    world = brand.world
+    
+    # 2. Build Lore-Consistent Scenery Prompt
+    lore_context = world.ai_metadata.get("lore_summary", "") if world and world.ai_metadata else ""
+    
+    final_art_prompt = (
+        f"Cinematic high-resolution photograph of the character '{char.name}' ({char.description}). "
+        f"Character Pose: In a {request.pose} stance. "
+        f"Location: {request.background_prompt}. "
+        f"Environment Consistency: Must match the world of '{world.name}' lore ({lore_context}). "
+        f"Style: Match brand '{brand.name}' aesthetics."
+    )
+    
+    # 3. Call Imagen 3 (via Orchestrator)
+    from ai_worker.orchestrator import orchestrator, AIRequest
+    ai_response = await orchestrator.generate_image(
+        AIRequest(
+            prompt=final_art_prompt,
+            user_id=request.user_id,
+            org_id=request.org_id,
+            brand_id=str(brand.id),
+            context_type="image"
+        )
+    )
+    
+    # 4. Save as a New Design (Marketplace Ready)
+    new_design = Design(
+        user_id=request.user_id,
+        org_id=request.org_id,
+        brand_id=brand.id,
+        title=f"Snapshot: {char.name} in {request.background_prompt}",
+        prompt=final_art_prompt,
+        image_url=ai_response["image_url"],
+        status="pending_approval"
+    )
+    db.add(new_design)
+    db.commit()
+    db.refresh(new_design)
+    
+    return new_design
 
 class BookCreate(BaseModel):
     world_id: Optional[int] = None
@@ -431,6 +482,7 @@ class IllustrationRequest(BaseModel):
     book_id: int
     chapter_index: int
     prompt: str
+    character_id: Optional[int] = None # NEW: Sync specific character
     user_id: int
     org_id: int
 
@@ -440,22 +492,31 @@ async def illustrate_chapter(request: IllustrationRequest, db: Session = Depends
     book = db.query(Book).filter(Book.id == request.book_id).first()
     world = db.query(World).filter(World.id == book.world_id).first()
     
-    # Get all characters in this world to maintain consistency
-    characters = db.query(Character).join(Brand).filter(Brand.world_id == world.id).all()
-    char_context = "\n".join([f"- {c.name}: {c.description}" for c in characters])
+    # 2. Get Character Context (Global or Specific)
+    if request.character_id:
+        char = db.query(Character).filter(Character.id == request.character_id).first()
+        char_context = f"Main Character of this scene: {char.name} ({char.description}). "
+        # Add visual reference if available
+        if char.image_url:
+            char_context += f"Character Visual Reference: {char.image_url}. "
+    else:
+        # Fallback to all characters in world
+        characters = db.query(Character).join(Brand).filter(Brand.world_id == world.id).all()
+        char_context = "Characters in this world: " + ", ".join([f"{c.name} ({c.description})" for c in characters])
 
-    # 2. Call Imagen 3 (via Orchestrator)
+    # 3. Call Imagen 3 (via Orchestrator)
     from ai_worker.orchestrator import orchestrator, AIRequest
     
     # We combine World Lore + Character Descriptions + Chapter Content
     chapter_text = book.content["chapters"][request.chapter_index]["text"][:500]
     
     art_prompt = (
-        f"Book Illustration for '{book.title}'.\n"
-        f"World Lore: {world.description}\n"
-        f"Characters in this world: {char_context}\n"
-        f"Scene Context: {chapter_text}\n"
-        f"User Prompt: {request.prompt}"
+        f"High-quality book illustration for the chapter scene. "
+        f"World Style: {world.description}. Lore: {world.ai_metadata.get('lore_summary', '')[:200]}. "
+        f"Character Sync: {char_context}. "
+        f"Scene Context from Chapter: {chapter_text}. "
+        f"Action in Illustration: {request.prompt}. "
+        f"Style: Match the visual aesthetics of the DropLab Character Studio."
     )
     
     ai_response = await orchestrator.generate_image(
@@ -476,3 +537,219 @@ async def illustrate_chapter(request: IllustrationRequest, db: Session = Depends
     db.commit()
     
     return {"image_url": ai_response["image_url"]}
+
+class MarketplaceConnectRequest(BaseModel):
+    org_id: int
+    platform: MarketplaceType
+    api_config: dict
+    settings: Optional[dict] = {}
+
+@app.post("/marketplaces/connect")
+async def connect_marketplace(request: MarketplaceConnectRequest, db: Session = Depends(get_db)):
+    # 1. Verify Org
+    org = db.query(Organization).filter(Organization.id == request.org_id).first()
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+        
+    # 2. Mock API Validation (Real app would call Etsy/Amazon OAuth here)
+    # For now, we assume the provided api_config is valid
+    
+    # 3. Create Connection
+    new_conn = MarketplaceConnection(
+        org_id=request.org_id,
+        platform=request.platform,
+        api_config=request.api_config,
+        settings=request.settings
+    )
+    db.add(new_conn)
+    db.commit()
+    db.refresh(new_conn)
+    
+    return {
+        "status": "connected",
+        "id": new_conn.id,
+        "platform": new_conn.platform.value
+    }
+
+@app.get("/org/{org_id}/marketplaces")
+async def list_marketplaces(org_id: int, db: Session = Depends(get_db)):
+    connections = db.query(MarketplaceConnection).filter(MarketplaceConnection.org_id == org_id).all()
+    return connections
+
+class ListingRequest(BaseModel):
+    product_id: int
+    connection_id: int
+    title: str
+    description: str
+    price: float
+
+@app.post("/marketplaces/list")
+async def list_product(request: ListingRequest, db: Session = Depends(get_db)):
+    # 1. Get Product and Connection
+    product = db.query(Product).filter(Product.id == request.product_id).first()
+    conn = db.query(MarketplaceConnection).filter(MarketplaceConnection.id == request.connection_id).first()
+    
+    if not product or not conn:
+        raise HTTPException(status_code=404, detail="Product or Connection not found")
+        
+    # 2. MOCK EXTERNAL API CALL
+    # Here we would call the actual platform's SDK or API
+    mock_external_id = f"ext_{uuid.uuid4().hex[:8]}"
+    mock_url = f"https://{conn.platform.value}.com/listing/{mock_external_id}"
+    
+    # 3. Save Listing
+    new_listing = MarketplaceListing(
+        product_id=request.product_id,
+        connection_id=request.connection_id,
+        external_id=mock_external_id,
+        listing_url=mock_url,
+        status="active"
+    )
+    db.add(new_listing)
+    db.commit()
+    db.refresh(new_listing)
+    
+    return {
+        "status": "listed",
+        "listing_id": new_listing.id,
+        "url": new_listing.listing_url
+    }
+
+@app.get("/org/{org_id}/available-templates")
+async def get_available_templates(org_id: int, db: Session = Depends(get_db)):
+    # 1. Get Connected Marketplaces
+    conns = db.query(MarketplaceConnection).filter(MarketplaceConnection.org_id == org_id).all()
+    connected_platforms = [c.platform.value for c in conns]
+    
+    # 2. Mock Global Product Catalog (Real app would sync this from Printify/Printful)
+    catalog = [
+        {
+            "id": "tshirt_basic",
+            "name": "Classic Cotton T-Shirt",
+            "vendors": ["printify", "printful", "amazon_merch"],
+            "base_cost": 12.50,
+            "areas": ["front", "back"],
+            "premium_areas": {}
+        },
+        {
+            "id": "tshirt_premium",
+            "name": "Premium All-Over Print",
+            "vendors": ["printify"],
+            "base_cost": 22.00,
+            "areas": ["front", "back", "sleeves", "neck"],
+            "premium_areas": {"sleeves": 1.2, "neck": 1.5} # 120% and 150% cost multipliers
+        },
+        {
+            "id": "hardcover_book",
+            "name": "Hardcover Storybook",
+            "vendors": ["amazon_kdp"],
+            "base_cost": 15.00,
+            "areas": ["cover", "spine", "pages"],
+            "premium_areas": {}
+        }
+    ]
+    
+    # 3. Filter by connected vendors
+    available = [item for item in catalog if any(v in connected_platforms for v in item["vendors"])]
+    return available
+
+class CostAnalysisRequest(BaseModel):
+    template_id: str
+    selected_areas: List[str]
+
+@app.post("/marketplaces/analyze-cost")
+async def analyze_cost(request: CostAnalysisRequest):
+    # Mock lookup
+    catalog = {
+        "tshirt_basic": {"base": 12.50, "multipliers": {}},
+        "tshirt_premium": {"base": 22.00, "multipliers": {"sleeves": 1.2, "neck": 1.5}}
+    }
+    
+    item = catalog.get(request.template_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Template not found")
+        
+    total_cost = item["base"]
+    notes = []
+    
+    for area in request.selected_areas:
+        multiplier = item["multipliers"].get(area, 1.0)
+        if multiplier > 1.0:
+            total_cost *= multiplier
+            notes.append(f"Premium Area: {area} (+{int((multiplier-1)*100)}% cost)")
+            
+    return {
+        "final_base_cost": round(total_cost, 2),
+        "premium_notes": notes
+    }
+
+@app.post("/radar/daily")
+async def get_daily_radar(user_id: int, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+        
+    # 1. Check if they've searched today
+    now = datetime.utcnow()
+    if user.last_research_at:
+        # If it's been less than 24 hours, return the cached result
+        if (now - user.last_research_at).total_seconds() < 86400:
+            last_log = db.query(ResearchLog).filter(
+                ResearchLog.user_id == user_id, 
+                ResearchLog.query == None
+            ).order_by(ResearchLog.timestamp.desc()).first()
+            if last_log:
+                return last_log.results
+
+    # 2. Trigger AI Research
+    from ai_worker.orchestrator import orchestrator
+    user_context = {
+        "age": user.age or 10,
+        "interests": user.interests or ["general design", "t-shirts"],
+        "query": "top 5 trending low-competition POD niches today"
+    }
+    
+    ai_response = await orchestrator.research_market(user_context)
+    
+    # 3. Save to Log and Update User
+    new_log = ResearchLog(
+        user_id=user_id,
+        query=None,
+        results=ai_response["results"]
+    )
+    user.last_research_at = now
+    db.add(new_log)
+    db.commit()
+    
+    return ai_response["results"]
+
+class RadarQueryRequest(BaseModel):
+    user_id: int
+    query: str
+
+@app.post("/radar/query")
+async def query_radar(request: RadarQueryRequest, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == request.user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+        
+    # 1. Trigger AI Research
+    from ai_worker.orchestrator import orchestrator
+    user_context = {
+        "age": user.age or 10,
+        "interests": user.interests or ["general design"],
+        "query": request.query
+    }
+    
+    ai_response = await orchestrator.research_market(user_context)
+    
+    # 2. Save to Log
+    new_log = ResearchLog(
+        user_id=request.user_id,
+        query=request.query,
+        results=ai_response["results"]
+    )
+    db.add(new_log)
+    db.commit()
+    
+    return ai_response["results"]

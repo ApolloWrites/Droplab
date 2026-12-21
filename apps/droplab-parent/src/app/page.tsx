@@ -36,33 +36,47 @@ export default function ParentDashboard() {
     }
   };
 
-  const [users, setUsers] = useState([]);
+  const [activeTab, setActiveTab] = useState<'credits' | 'marketplaces' | 'info'>('credits');
+  const [marketplaces, setMarketplaces] = useState<any[]>([]);
 
-  const fetchUsers = async () => {
+  const fetchMarketplaces = async () => {
     try {
-      const response = await fetch(`http://localhost:8000/org/${orgId}/users`);
+      const response = await fetch(`http://localhost:8000/org/${orgId}/marketplaces`);
       const data = await response.json();
-      setUsers(data);
+      setMarketplaces(data);
     } catch (error) {
-      console.error('Failed to fetch users:', error);
-    }
-  };
-
-  const toggleApproval = async (userId: number, currentVal: boolean) => {
-    try {
-      await fetch(`http://localhost:8000/user/${userId}/permissions?require_approval=${!currentVal}`, {
-        method: 'PATCH',
-      });
-      fetchUsers();
-    } catch (error) {
-      console.error('Failed to toggle approval:', error);
+      console.error('Failed to fetch marketplaces:', error);
     }
   };
 
   useEffect(() => {
     fetchCredits();
     fetchUsers();
+    fetchMarketplaces();
   }, []);
+
+  const connectMarketplace = async (platform: string) => {
+    const config = { api_key: "mock_key_" + Math.random().toString(36).substring(7) };
+    try {
+      const response = await fetch('http://localhost:8000/marketplaces/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          org_id: orgId,
+          platform: platform.toLowerCase(),
+          api_config: config,
+          settings: { auto_sync: true }
+        }),
+      });
+      const data = await response.json();
+      if (data.status === 'connected') {
+        alert(`Connected to ${platform}! 🚀`);
+        fetchMarketplaces();
+      }
+    } catch (error) {
+      console.error('Connection failed:', error);
+    }
+  };
 
   return (
     <main className="min-h-screen bg-slate-50 p-8 font-sans">
@@ -78,7 +92,30 @@ export default function ParentDashboard() {
           </div>
         </header>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8 mb-12">
+        <div className="flex gap-4 mb-8">
+          <button 
+            onClick={() => setActiveTab('credits')} 
+            className={`px-8 py-3 rounded-2xl font-bold transition-all ${activeTab === 'credits' ? 'bg-blue-600 text-white shadow-lg' : 'bg-white text-slate-400 hover:bg-slate-100'}`}
+          >
+            💰 Credit Manager
+          </button>
+          <button 
+            onClick={() => setActiveTab('marketplaces')} 
+            className={`px-8 py-3 rounded-2xl font-bold transition-all ${activeTab === 'marketplaces' ? 'bg-blue-600 text-white shadow-lg' : 'bg-white text-slate-400 hover:bg-slate-100'}`}
+          >
+            🏬 Marketplace Buckets
+          </button>
+          <button 
+            onClick={() => setActiveTab('info')} 
+            className={`px-8 py-3 rounded-2xl font-bold transition-all ${activeTab === 'info' ? 'bg-blue-600 text-white shadow-lg' : 'bg-white text-slate-400 hover:bg-slate-100'}`}
+          >
+            📚 Dropshipping Guide
+          </button>
+        </div>
+
+        {activeTab === 'credits' ? (
+          <>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-8 mb-12">
           {/* Credit Balance Card */}
           <div className="md:col-span-2 bg-white rounded-3xl p-8 shadow-xl border border-slate-100 flex flex-col justify-between">
             <div>
@@ -169,6 +206,254 @@ export default function ParentDashboard() {
             </table>
           </div>
         </div>
+      </>
+    ) : (
+      <div className="space-y-8 mb-12">
+        {/* Bucket 1: Major Marketplaces */}
+        <div className="bg-white rounded-3xl p-8 shadow-xl border border-slate-100">
+          <div className="flex justify-between items-center mb-8">
+            <div>
+              <h2 className="text-2xl font-black text-slate-900">Direct Marketplace Hub 🏬</h2>
+              <p className="text-slate-500">Connect your family business directly to where people shop.</p>
+            </div>
+            <span className="bg-green-100 text-green-600 px-4 py-1 rounded-full text-xs font-black uppercase tracking-widest">
+              Bucket 1: Direct API
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              { id: 'Etsy', icon: '🎨', color: 'bg-orange-500' },
+              { id: 'Amazon', icon: '📦', color: 'bg-yellow-500' },
+              { id: 'eBay', icon: '🏷️', color: 'bg-blue-500' },
+              { id: 'TikTok', icon: '🎵', color: 'bg-slate-900' }
+            ].map((m) => {
+              const isConnected = marketplaces.some(conn => conn.platform.toLowerCase() === m.id.toLowerCase());
+              return (
+                <div key={m.id} className="relative group">
+                  <button 
+                    onClick={() => !isConnected && connectMarketplace(m.id)}
+                    disabled={isConnected}
+                    className={`w-full p-6 rounded-2xl border-2 transition-all flex flex-col items-center gap-4 ${
+                      isConnected 
+                        ? 'border-green-500 bg-green-50 text-green-700' 
+                        : 'border-slate-100 bg-slate-50 hover:border-blue-500 hover:bg-blue-50'
+                    }`}
+                  >
+                    <span className="text-4xl">{m.icon}</span>
+                    <span className="font-black text-sm">{m.id} {isConnected ? '✅' : ''}</span>
+                    {!isConnected && <span className="text-[10px] font-bold uppercase opacity-50">Connect API</span>}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Bucket 2: Web & Platform Integrations */}
+        <div className="bg-slate-900 rounded-3xl p-8 shadow-xl text-white">
+          <div className="flex justify-between items-center mb-8">
+            <div>
+              <h2 className="text-2xl font-black">E-Commerce Platforms 🌐</h2>
+              <p className="text-slate-400">Sync your DropLab designs to your existing website.</p>
+            </div>
+            <span className="bg-blue-500/20 text-blue-400 px-4 py-1 rounded-full text-xs font-black uppercase tracking-widest border border-blue-500/30">
+              Bucket 2: Feed Sync
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+            {[
+              { name: 'Shopify', icon: '🛍️' },
+              { name: 'WooCommerce', icon: '🛒' },
+              { name: 'Wix', icon: '✨' },
+              { name: 'Squarespace', icon: '📐' }
+            ].map((p) => (
+              <button 
+                key={p.name}
+                onClick={() => connectMarketplace(p.name)}
+                className="p-4 bg-white/5 hover:bg-white/10 rounded-2xl border border-white/10 transition-all text-left"
+              >
+                <div className="text-2xl mb-2">{p.icon}</div>
+                <div className="font-bold text-sm">{p.name}</div>
+                <div className="text-[9px] font-black uppercase opacity-40 mt-1">Setup Feed</div>
+              </button>
+            ))}
+          </div>
+          
+          <div className="mt-8 pt-8 border-t border-white/5 flex items-center justify-between">
+            <p className="text-xs text-slate-500 font-medium italic">
+              DropLab uses secure OAuth 2.0 and official API endpoints to manage your inventory and orders.
+            </p>
+            <button className="text-xs font-black uppercase tracking-widest text-blue-400 hover:text-blue-300">
+              Manage Global Settings →
+            </button>
+          </div>
+        </div>
+
+        {/* Bucket 2: All-in-One Marketplaces */}
+        <div className="bg-indigo-900 rounded-3xl p-8 shadow-xl text-white">
+          <div className="flex justify-between items-center mb-8">
+            <div>
+              <h2 className="text-2xl font-black">All-in-One Marketplaces 🛒</h2>
+              <p className="text-indigo-300">Platforms that handle the printing and shipping for you automatically.</p>
+            </div>
+            <span className="bg-indigo-500/20 text-indigo-200 px-4 py-1 rounded-full text-xs font-black uppercase tracking-widest border border-indigo-500/30">
+              Bucket 2: Managed
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+            {[
+              { id: 'Amazon KDP', icon: '📖', desc: 'Books & Journals' },
+              { id: 'Amazon Merch', icon: '👕', desc: 'Apparel & Accessories' },
+              { id: 'Redbubble', icon: '🎨', desc: 'Artist Marketplace' },
+              { id: 'Teepublic', icon: '🧢', desc: 'Curated Designs' }
+            ].map((p) => {
+              const isConnected = marketplaces.some(conn => conn.platform.toLowerCase() === p.id.toLowerCase().replace(' ', '_'));
+              return (
+                <button 
+                  key={p.id}
+                  onClick={() => connectMarketplace(p.id)}
+                  className={`p-4 rounded-2xl border transition-all text-left ${
+                    isConnected ? 'bg-green-500/20 border-green-500/50' : 'bg-white/5 hover:bg-white/10 border-white/10'
+                  }`}
+                >
+                  <div className="text-2xl mb-2">{p.icon}</div>
+                  <div className="font-bold text-sm">{p.id}</div>
+                  <div className="text-[9px] font-black uppercase opacity-40 mt-1">{p.desc}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Bucket 3: POD Developer APIs */}
+        <div className="bg-white rounded-3xl p-8 shadow-xl border border-slate-100">
+          <div className="flex justify-between items-center mb-8">
+            <div>
+              <h2 className="text-2xl font-black text-slate-900">POD Fulfillment Partners 🏭</h2>
+              <p className="text-slate-500">Connect to industrial printers via API to fulfill custom orders.</p>
+            </div>
+            <span className="bg-blue-100 text-blue-600 px-4 py-1 rounded-full text-xs font-black uppercase tracking-widest">
+              Bucket 3: Developer API
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {[
+              { id: 'Printify', icon: '🖨️', detail: '300+ Print Providers worldwide. Best for global reach.' },
+              { id: 'Printful', icon: '📦', detail: 'In-house fulfillment and embroidery. Best for quality control.' }
+            ].map((p) => {
+              const isConnected = marketplaces.some(conn => conn.platform.toLowerCase() === p.id.toLowerCase());
+              return (
+                <div key={p.id} className={`p-6 rounded-2xl border-2 flex items-center justify-between gap-6 transition-all ${
+                  isConnected ? 'border-green-500 bg-green-50' : 'border-slate-50 bg-slate-50 hover:border-blue-500'
+                }`}>
+                  <div className="flex items-center gap-4">
+                    <div className="text-4xl">{p.icon}</div>
+                    <div>
+                      <div className="font-black text-slate-900">{p.id}</div>
+                      <p className="text-[10px] text-slate-500 font-medium max-w-[200px]">{p.detail}</p>
+                    </div>
+                  </div>
+                  <button 
+                    onClick={() => connectMarketplace(p.id)}
+                    className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest ${
+                      isConnected ? 'bg-green-500 text-white' : 'bg-blue-600 text-white'
+                    }`}
+                  >
+                    {isConnected ? 'Connected' : 'Link API'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Bucket 2 (previously Bucket 2, now re-labeled as Web Platforms) */}
+        <div className="bg-slate-900 rounded-3xl p-8 shadow-xl text-white">
+          <div className="flex justify-between items-center mb-8">
+            <div>
+              <h2 className="text-2xl font-black">E-Commerce Platforms 🌐</h2>
+              <p className="text-slate-400">Sync your DropLab designs to your existing website.</p>
+            </div>
+            <span className="bg-slate-700 text-slate-400 px-4 py-1 rounded-full text-xs font-black uppercase tracking-widest border border-slate-600">
+              Web Sync
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+            {[
+              { name: 'Shopify', icon: '🛍️' },
+              { name: 'WooCommerce', icon: '🛒' },
+              { name: 'Wix', icon: '✨' },
+              { name: 'Squarespace', icon: '📐' }
+            ].map((p) => (
+              <button 
+                key={p.name}
+                onClick={() => connectMarketplace(p.name)}
+                className="p-4 bg-white/5 hover:bg-white/10 rounded-2xl border border-white/10 transition-all text-left"
+              >
+                <div className="text-2xl mb-2">{p.icon}</div>
+                <div className="font-bold text-sm">{p.name}</div>
+                <div className="text-[9px] font-black uppercase opacity-40 mt-1">Setup Feed</div>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    ) : activeTab === 'info' ? (
+      <div className="space-y-8 mb-12">
+        <div className="bg-white rounded-3xl p-12 shadow-xl border border-slate-100">
+          <div className="max-w-3xl mx-auto">
+            <h2 className="text-4xl font-black text-slate-900 mb-6 text-center underline decoration-blue-500 underline-offset-8">How Dropshipping Works 🚀</h2>
+            
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-8 my-12 relative">
+              <div className="absolute top-1/2 left-0 right-0 h-1 bg-slate-100 -translate-y-1/2 hidden md:block" />
+              {[
+                { step: 1, title: "Design", icon: "🎨", desc: "You create characters and stories in DropLab." },
+                { step: 2, title: "List", icon: "📑", desc: "We push the design to your store automatically." },
+                { step: 3, title: "Profit", icon: "💰", desc: "Customer buys, vendor prints & ships. You keep the profit!" }
+              ].map((s) => (
+                <div key={s.step} className="relative z-10 bg-white p-6 rounded-2xl border-2 border-slate-100 text-center">
+                  <div className="w-12 h-12 bg-blue-600 text-white rounded-full flex items-center justify-center font-black mx-auto mb-4 border-4 border-white shadow-lg">
+                    {s.step}
+                  </div>
+                  <div className="text-3xl mb-2">{s.icon}</div>
+                  <h3 className="font-black text-slate-900 mb-2 uppercase tracking-widest text-sm">{s.title}</h3>
+                  <p className="text-xs text-slate-500 font-medium leading-relaxed">{s.desc}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-8 mt-12">
+              <div className="bg-blue-50 rounded-2xl p-6 border border-blue-100">
+                <h3 className="font-black text-blue-900 mb-4 uppercase tracking-widest text-xs flex items-center gap-2">
+                  <span>💡</span> Vendor Guide: Which one should I use?
+                </h3>
+                <div className="space-y-4">
+                  <div className="flex gap-4">
+                    <div className="w-10 h-10 bg-white rounded-xl shadow-sm flex items-center justify-center text-xl shrink-0">🤝</div>
+                    <div>
+                      <h4 className="font-bold text-slate-900 text-sm">Bucket 2 (Managed)</h4>
+                      <p className="text-xs text-slate-600">Perfect for: **Beginners**. Amazon KDP and Redbubble handle EVERYTHING. They find the customers, they take the payment, and they ship. You just upload and get a royalty.</p>
+                    </div>
+                  </div>
+                  <div className="flex gap-4 pt-4 border-t border-blue-100">
+                    <div className="w-10 h-10 bg-white rounded-xl shadow-sm flex items-center justify-center text-xl shrink-0">🛠️</div>
+                    <div>
+                      <h4 className="font-bold text-slate-900 text-sm">Bucket 3 (Developer API)</h4>
+                      <p className="text-xs text-slate-600">Perfect for: **Scaling**. Printify and Printful are your backend factory. You need your own store (Etsy or Shopify), but you have much higher profit margins and better quality control.</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    ) : null}
       </div>
     </main>
   );
