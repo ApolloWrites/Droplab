@@ -1,2 +1,26 @@
 from .base import Base, engine, SessionLocal, get_db
-from .models import Parent, Kid, Design, Product
+from .models import (
+    UserRole,
+    SubscriptionPlan,
+    Organization,
+    World,
+    Brand,
+    Character,
+    Outfit,
+    Emote,
+    Book,
+    User,
+    Design,
+    DesignShare,
+    AICreditTransaction,
+    Product,
+    Group,
+    GroupMember,
+    MarketplaceType,
+    MarketplaceConnection,
+    MarketplaceListing,
+    AssetStorage,
+    AuditLedger,
+    AppConfig,
+    ResearchLog,
+)

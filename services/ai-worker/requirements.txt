@@ -3,3 +3,4 @@ google-generativeai
 pydantic
 python-dotenv
 httpx
+supabase
