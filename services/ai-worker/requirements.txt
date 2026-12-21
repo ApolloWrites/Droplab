@@ -1,0 +1,5 @@
+anthropic
+google-generativeai
+pydantic
+python-dotenv
+httpx

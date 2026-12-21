@@ -1,0 +1,18 @@
+# DropLab Project Rules
+
+## Communication
+- Always reference `TASKS.md` when starting a new work item.
+- Update `ARCHITECTURE.md` if the system design changes.
+
+## Backend (FastAPI)
+- Use Pydantic for all request/response models.
+- Maintain separate routers for `/creator` and `/parent`.
+- Log all marketplace API interactions.
+
+## Frontend (Next.js)
+- Use Tailwind CSS for a consistent, kid-friendly "bubbly" but professional UI.
+- Ensure all components are accessible.
+
+## AI Usage
+- Cache generated images to prevent redundant API costs.
+- Implement prompt "guardrails" to ensure kid-appropriate content.
