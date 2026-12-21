@@ -1,4 +1,5 @@
 from sqlalchemy import Column, Integer, String, ForeignKey, Boolean, DateTime, JSON, Enum, Float
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from datetime import datetime
 import enum
@@ -253,6 +254,7 @@ class AssetStorage(Base):
     public_url = Column(String, nullable=True)  # Permanent public URL
     original_url = Column(String, nullable=True)  # Source AI URL
     asset_type = Column(String)  # "logo", "character", "outfit", "book_illustration", "snapshot", "design"
+    metadata_json = Column(JSONB, default=dict)  # Stores prompt_hash, model, etc.
     created_at = Column(DateTime, default=datetime.utcnow)
 
     organization = relationship("Organization")

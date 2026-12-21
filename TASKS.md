@@ -7,8 +7,8 @@
 - [x] Design Database Schema
 - [x] Database Hardening (AssetStorage, AuditLedger, AppConfig, Supabase Storage sync)
 - [x] Supabase Pro Branching Setup (`supabase/config.toml`, PostgreSQL migration, RLS policies, `droplab-assets` bucket, seed data)
-- [ ] Subscription & Seat Management Logic (Stripe/Payment integration prep)
-- [ ] Multi-User Auth UI (Wire Supabase Auth login/signup to `users.auth_user_id`)
+- [x] Subscription & Seat Management Logic (Stripe/Payment integration prep)
+- [x] Multi-User Auth UI (Wire Supabase Auth login/signup to `users.auth_user_id`)
 
 ## Phase 2: Design & AI 🎨
 - [x] Prototype AI Logo/Brand Generator (Logo Lab)
@@ -25,7 +25,7 @@
 - [x] Settings: "Require Approval" toggle (Adult Mode)
 - [x] Parent Command Center (Credit Management & Family Seats)
 - [x] Parental Audit Ledger (Granular prompt & credit history)
-- [ ] Approval Workflow UI for pending designs/listings
+- [x] Approval Workflow UI for pending designs/listings
 - [x] AI Credit Enforcement (Usage Logic)
 - [x] Vendor-Aware Cost Breakdown ("The Business Eye" in Quick Design)
 

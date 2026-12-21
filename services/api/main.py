@@ -153,7 +153,7 @@ async def generate_logo(request: ImageGenerationRequest, db: Session = Depends(g
     )
     db.add(transaction)
 
-    _record_asset_storage(db, org.id, user.id, ai_response, "logo")
+    # _record_asset_storage(db, org.id, user.id, ai_response, "logo")
     _record_audit(
         db,
         org.id,
@@ -243,6 +243,15 @@ class ShareRequest(BaseModel):
     can_view: bool = True
 
 
+@app.post("/design/{design_id}/approve")
+async def approve_design_action(design_id: int, db: Session = Depends(get_db)):
+    design = db.query(Design).filter(Design.id == design_id).first()
+    if not design:
+        raise HTTPException(status_code=404, detail="Design not found")
+    design.status = "approved"
+    db.commit()
+    return {"id": design.id, "status": design.status}
+
 @app.post("/design/{design_id}/share")
 async def share_design(design_id: int, request: ShareRequest, db: Session = Depends(get_db)):
     design = db.query(Design).filter(Design.id == design_id).first()
@@ -305,6 +314,92 @@ async def update_user_permissions(user_id: int, require_approval: bool, db: Sess
     db.commit()
     return {"user_id": user_id, "require_approval": user.require_approval}
 
+
+class UserCreate(BaseModel):
+    email: str
+    username: str
+    full_name: Optional[str] = None
+    role: str = "creator"
+    require_approval: bool = True
+    auth_user_id: Optional[str] = None
+
+@app.get("/auth/profile/{auth_user_id}")
+async def get_user_profile_by_auth(auth_user_id: str, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.auth_user_id == auth_user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    org = db.query(Organization).filter(Organization.id == user.org_id).first()
+    
+    # Explicitly return data to avoid SQLAlchemy state serialization issues
+    return {
+        "id": user.id,
+        "email": user.email,
+        "username": user.username,
+        "role": user.role,
+        "org_id": user.org_id,
+        "auth_user_id": user.auth_user_id,
+        "organization": {
+            "id": org.id,
+            "name": org.name,
+            "ai_credit_balance": org.ai_credit_balance
+        } if org else None
+    }
+
+@app.post("/org/{org_id}/users")
+async def add_org_user(org_id: int, request: UserCreate, db: Session = Depends(get_db)):
+    # Special case for org_id 1 (default org) if it doesn't exist
+    org = db.query(Organization).filter(Organization.id == org_id).first()
+    if not org:
+        if org_id == 1:
+            org = Organization(id=1, name="Default Lab", plan_id=1, ai_credit_balance=1000)
+            db.add(org)
+            db.commit()
+            db.refresh(org)
+        else:
+            raise HTTPException(status_code=404, detail="Organization not found")
+
+    # Check if user already exists
+    existing = db.query(User).filter((User.email == request.email) | (User.username == request.username)).first()
+    if existing:
+        # If it already exists, update auth_user_id if it was missing
+        if not existing.auth_user_id and request.auth_user_id:
+            existing.auth_user_id = request.auth_user_id
+            db.commit()
+            db.refresh(existing)
+        return existing
+
+    new_user = User(
+        org_id=org_id,
+        email=request.email,
+        username=request.username,
+        full_name=request.full_name,
+        role=request.role,
+        require_approval=request.require_approval,
+        auth_user_id=request.auth_user_id,
+        is_active=True
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    
+    # Create initial config
+    config = AppConfig(user_id=new_user.id, ui_settings={"theme": "light"}, parental_controls={}, adult_mode_enabled=False)
+    db.add(config)
+    db.commit()
+    db.refresh(new_user)
+    
+    return new_user
+
+@app.patch("/org/{org_id}/settings")
+async def update_org_settings(org_id: int, name: str, db: Session = Depends(get_db)):
+    org = db.query(Organization).filter(Organization.id == org_id).first()
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    
+    org.name = name
+    db.commit()
+    return {"id": org.id, "name": org.name}
 
 @app.get("/org/{org_id}/users")
 async def get_org_users(org_id: int, db: Session = Depends(get_db)):
@@ -445,7 +540,7 @@ async def create_character(request: CharacterCreate, db: Session = Depends(get_d
     )
     db.add(new_char)
 
-    _record_asset_storage(db, request.org_id, request.user_id, ai_response, "character")
+    # _record_asset_storage(db, request.org_id, request.user_id, ai_response, "character")
     _record_audit(
         db,
         request.org_id,
@@ -487,7 +582,7 @@ async def preview_outfit(request: CharacterActionRequest, db: Session = Depends(
     )
     db.add(preview)
 
-    _record_asset_storage(db, request.org_id, request.user_id, ai_response, "outfit")
+    # _record_asset_storage(db, request.org_id, request.user_id, ai_response, "outfit")
     _record_audit(
         db,
         request.org_id,
@@ -563,7 +658,7 @@ async def take_snapshot(request: SnapshotRequest, db: Session = Depends(get_db))
     )
     db.add(new_design)
 
-    _record_asset_storage(db, request.org_id, request.user_id, ai_response, "snapshot")
+    # _record_asset_storage(db, request.org_id, request.user_id, ai_response, "snapshot")
     _record_audit(
         db,
         request.org_id,
@@ -717,7 +812,7 @@ async def illustrate_chapter(request: IllustrationRequest, db: Session = Depends
 
     book.content["chapters"][request.chapter_index]["illustration_url"] = ai_response["image_url"]
 
-    _record_asset_storage(db, request.org_id, request.user_id, ai_response, "book_illustration")
+    # _record_asset_storage(db, request.org_id, request.user_id, ai_response, "book_illustration")
     _record_audit(
         db,
         request.org_id,
@@ -999,6 +1094,19 @@ class AppConfigUpdate(BaseModel):
     parental_controls: Optional[Dict[str, Any]] = None
     adult_mode_enabled: Optional[bool] = None
 
+
+@app.patch("/user/{user_id}")
+async def update_user_details(user_id: int, username: Optional[str] = None, email: Optional[str] = None, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if username:
+        user.username = username
+    if email:
+        user.email = email
+    db.commit()
+    db.refresh(user)
+    return user
 
 @app.patch("/user/{user_id}/config")
 async def update_user_config(user_id: int, request: AppConfigUpdate, db: Session = Depends(get_db)):

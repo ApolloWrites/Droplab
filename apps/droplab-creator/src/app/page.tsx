@@ -1,47 +1,160 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { supabase } from '@/lib/supabase';
+import { useRouter } from 'next/navigation';
 import CharacterViewer from '@/components/CharacterViewer';
 
 export default function CreatorDashboard() {
   const [view, setView] = useState('hub'); // hub, create-world, create-brand, quick-design
+  const [currentUser, setCurrentUser] = useState<any>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const router = useRouter();
+
+  useEffect(() => {
+    const checkUser = async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) {
+        router.push('/login');
+        return;
+      }
+
+      try {
+        const profileResp = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/auth/profile/${session.user.id}`);
+        if (profileResp.ok) {
+          const userData = await profileResp.json();
+          setCurrentUser(userData);
+          setIsLoading(false);
+          return;
+        }
+      } catch (e) {
+        console.error('Failed to fetch profile via API:', e);
+      }
+
+      const { data: userData, error } = await supabase
+        .from('users')
+        .select('*')
+        .eq('auth_user_id', session.user.id)
+        .single();
+
+      if (error || !userData) {
+        console.error('User record not found');
+        // AUTO-HEALING for Creator app as well
+        try {
+          const createResp = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/org/1/users`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: session.user.email,
+              username: session.user.user_metadata?.username || session.user.email?.split('@')[0],
+              full_name: session.user.user_metadata?.full_name,
+              role: 'creator',
+              require_approval: true,
+              auth_user_id: session.user.id
+            }),
+          });
+          
+          if (createResp.ok) {
+            const retryResp = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/auth/profile/${session.user.id}`);
+            if (retryResp.ok) {
+              const retryData = await retryResp.json();
+              if (retryData) {
+                setCurrentUser(retryData);
+                setIsLoading(false);
+                return;
+              }
+            }
+          }
+        } catch (e) {
+          console.error('Auto-healing failed:', e);
+        }
+        return;
+      }
+
+      setCurrentUser(userData);
+      setIsLoading(false);
+    };
+    checkUser();
+  }, [router]);
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
+        <div className="text-2xl font-black text-slate-300 animate-pulse uppercase tracking-[0.2em]">Loading Lab...</div>
+      </div>
+    );
+  }
 
   return (
     <main className="min-h-screen bg-[#F8FAFC] p-6 lg:p-12 font-sans text-slate-900">
       <div className="max-w-7xl mx-auto">
-        {/* Navigation Breadcrumbs */}
-        <nav className="mb-8 flex items-center gap-2 text-sm font-bold text-slate-400">
-          <button onClick={() => setView('hub')} className="hover:text-blue-600 transition-colors">DROPLAB HUB</button>
-          {view !== 'hub' && (
-            <>
-              <span>/</span>
-              <span className="text-blue-600 uppercase">{view.replace('-', ' ')}</span>
-            </>
-          )}
-        </nav>
+        {/* Header with User Info */}
+        <header className="flex justify-between items-center mb-12">
+          <nav className="flex items-center gap-2 text-sm font-bold text-slate-400">
+            <button onClick={() => setView('hub')} className="hover:text-blue-600 transition-colors uppercase">DROPLAB HUB</button>
+            {currentUser?.role === 'admin' && (
+              <>
+                <span>/</span>
+                <a 
+                  href={process.env.NEXT_PUBLIC_PARENT_URL || "http://localhost:3001"} 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  className="hover:text-indigo-600 transition-colors uppercase text-indigo-400"
+                >
+                  Parent Control 🛡️
+                </a>
+              </>
+            )}
+            {view !== 'hub' && (
+              <>
+                <span>/</span>
+                <span className="text-blue-600 uppercase tracking-wider">{view.replace('-', ' ')}</span>
+              </>
+            )}
+          </nav>
+          <div className="flex items-center gap-4">
+            <div className="text-right">
+              <div className="text-xs font-black text-slate-400 uppercase tracking-widest">Active Creator</div>
+              <div className="font-black text-slate-900">{currentUser?.username}</div>
+            </div>
+            <div className="w-12 h-12 bg-blue-600 text-white rounded-2xl flex items-center justify-center font-black text-xl shadow-lg">
+              {currentUser?.username?.[0]?.toUpperCase()}
+            </div>
+            <button 
+              onClick={async () => {
+                await supabase.auth.signOut();
+                router.push('/login');
+              }}
+              className="p-2 hover:bg-slate-100 rounded-xl transition-colors text-slate-400"
+              title="Sign Out"
+            >
+              🚪
+            </button>
+          </div>
+        </header>
 
-        {view === 'hub' && <HubView setView={setView} />}
-        {view === 'create-world' && <CreateWorldView setView={setView} />}
-        {view === 'create-brand' && <CreateBrandView setView={setView} />}
-        {view === 'create-character' && <CreateCharacterView setView={setView} />}
-        {view === 'story-lab' && <StoryLabView setView={setView} />}
-        {view === 'quick-design' && <QuickDesignView setView={setView} />}
-        {view === 'radar' && <PersonalizedRadarView setView={setView} />}
+        {view === 'hub' && <HubView setView={setView} currentUser={currentUser} />}
+        {view === 'create-world' && <CreateWorldView setView={setView} currentUser={currentUser} />}
+        {view === 'create-brand' && <CreateBrandView setView={setView} currentUser={currentUser} />}
+        {view === 'create-character' && <CreateCharacterView setView={setView} currentUser={currentUser} />}
+        {view === 'story-lab' && <StoryLabView setView={setView} currentUser={currentUser} />}
+        {view === 'quick-design' && <QuickDesignView setView={setView} currentUser={currentUser} />}
+        {view === 'radar' && <PersonalizedRadarView setView={setView} currentUser={currentUser} />}
       </div>
     </main>
   );
 }
 
-function HubView({ setView }: { setView: (v: string) => void }) {
+function HubView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
   const [tree, setTree] = useState<any[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    fetch('http://localhost:8000/org/1/tree')
+    if (!currentUser?.org_id) return;
+    fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/org/${currentUser.org_id}/tree`)
       .then(res => res.json())
       .then(data => {
         setTree(data);
-        // Expand everything by default for now
         const initial: Record<string, boolean> = {};
         data.forEach((w: any) => {
           initial[w.id] = true;
@@ -51,7 +164,7 @@ function HubView({ setView }: { setView: (v: string) => void }) {
         });
         setExpanded(initial);
       });
-  }, []);
+  }, [currentUser]);
 
   const toggle = (id: string) => setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
 
@@ -174,7 +287,7 @@ function TreeNode({ node, expanded, onToggle, depth = 0 }: { node: any, expanded
   );
 }
 
-function CreateWorldView({ setView }: { setView: (v: string) => void }) {
+function CreateWorldView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [isForging, setIsForging] = useState(false);
@@ -183,14 +296,14 @@ function CreateWorldView({ setView }: { setView: (v: string) => void }) {
   const handleForge = async () => {
     setIsForging(true);
     try {
-      const response = await fetch('http://localhost:8000/worlds/forge', {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/worlds/forge`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name,
           description,
-          org_id: 1,
-          user_id: 1
+          org_id: currentUser.org_id,
+          user_id: currentUser.id
         }),
       });
       const data = await response.json();
@@ -257,7 +370,7 @@ function CreateWorldView({ setView }: { setView: (v: string) => void }) {
   );
 }
 
-function CreateBrandView({ setView }: { setView: (v: string) => void }) {
+function CreateBrandView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
   return (
     <div className="max-w-2xl animate-in slide-in-from-bottom-8 duration-500">
       <h2 className="text-4xl font-black mb-4 text-blue-600">Start a New Brand ✨</h2>
@@ -284,7 +397,7 @@ function CreateBrandView({ setView }: { setView: (v: string) => void }) {
   );
 }
 
-function CreateCharacterView({ setView }: { setView: (v: string) => void }) {
+function CreateCharacterView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [brandId, setBrandId] = useState('');
@@ -301,15 +414,15 @@ function CreateCharacterView({ setView }: { setView: (v: string) => void }) {
   const handleCreate = async () => {
     setIsCreating(true);
     try {
-      const response = await fetch('http://localhost:8000/characters/create', {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/characters/create`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           brand_id: parseInt(brandId),
           name,
           description,
-          user_id: 1,
-          org_id: 1
+          user_id: currentUser.id,
+          org_id: currentUser.org_id
         }),
       });
       const data = await response.json();
@@ -326,14 +439,14 @@ function CreateCharacterView({ setView }: { setView: (v: string) => void }) {
     if (!outfitPrompt || !result) return;
     setIsGeneratingOutfit(true);
     try {
-      const response = await fetch('http://localhost:8000/characters/preview-outfit', {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/characters/preview-outfit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           character_id: result.id,
           prompt: outfitPrompt,
-          user_id: 1,
-          org_id: 1
+          user_id: currentUser.id,
+          org_id: currentUser.org_id
         }),
       });
       const data = await response.json();
@@ -348,7 +461,7 @@ function CreateCharacterView({ setView }: { setView: (v: string) => void }) {
   const handleApproveOutfit = async () => {
     if (!previewOutfit) return;
     try {
-      await fetch(`http://localhost:8000/outfits/${previewOutfit.id}/approve`, {
+      await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/outfits/${previewOutfit.id}/approve`, {
         method: 'POST',
       });
       alert('Outfit added to character collection! 👗✨');
@@ -365,15 +478,15 @@ function CreateCharacterView({ setView }: { setView: (v: string) => void }) {
 
     setIsTakingSnapshot(true);
     try {
-      const response = await fetch('http://localhost:8000/characters/snapshot', {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/characters/snapshot`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           character_id: result.id,
           background_prompt: bgPrompt,
           pose: activePose,
-          user_id: 1,
-          org_id: 1
+          user_id: currentUser.id,
+          org_id: currentUser.org_id
         }),
       });
       const data = await response.json();
@@ -534,7 +647,7 @@ function CreateCharacterView({ setView }: { setView: (v: string) => void }) {
   );
 }
 
-function StoryLabView({ setView }: { setView: (v: string) => void }) {
+function StoryLabView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
   const [bookTitle, setBookTitle] = useState('');
   const [worldId, setWorldId] = useState('');
   const [activeBook, setActiveBook] = useState<any>(null);
@@ -542,10 +655,10 @@ function StoryLabView({ setView }: { setView: (v: string) => void }) {
   const [isGenerating, setIsGenerating] = useState(false);
 
   const handleCreateBook = async () => {
-    const response = await fetch('http://localhost:8000/books/create', {
+    const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/books/create`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: bookTitle, world_id: parseInt(worldId), user_id: 1, org_id: 1 }),
+      body: JSON.stringify({ title: bookTitle, world_id: parseInt(worldId), user_id: currentUser.id, org_id: currentUser.org_id }),
     });
     const data = await response.json();
     setActiveBook(data);
@@ -554,10 +667,10 @@ function StoryLabView({ setView }: { setView: (v: string) => void }) {
   const handleGenerateChapter = async () => {
     setIsGenerating(true);
     try {
-      const response = await fetch(`http://localhost:8000/books/${activeBook.id}/generate-chapter`, {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/books/${activeBook.id}/generate-chapter`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ book_id: activeBook.id, prompt: chapterPrompt, user_id: 1, org_id: 1 }),
+        body: JSON.stringify({ book_id: activeBook.id, prompt: chapterPrompt, user_id: currentUser.id, org_id: currentUser.org_id }),
       });
       const data = await response.json();
       setActiveBook({ ...activeBook, content: { chapters: [...activeBook.content.chapters, data] } });
@@ -574,10 +687,10 @@ function StoryLabView({ setView }: { setView: (v: string) => void }) {
     if (!prompt) return;
 
     try {
-      const response = await fetch(`http://localhost:8000/books/${activeBook.id}/illustrate`, {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/books/${activeBook.id}/illustrate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ book_id: activeBook.id, chapter_index: chapterIdx, prompt, user_id: 1, org_id: 1 }),
+        body: JSON.stringify({ book_id: activeBook.id, chapter_index: chapterIdx, prompt, user_id: currentUser.id, org_id: currentUser.org_id }),
       });
       const data = await response.json();
       
@@ -674,7 +787,7 @@ function StoryLabView({ setView }: { setView: (v: string) => void }) {
   );
 }
 
-function QuickDesignView({ setView }: { setView: (v: string) => void }) {
+function QuickDesignView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
   const [availableTemplates, setAvailableTemplates] = useState<any[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [selectedAreas, setSelectedAreas] = useState<string[]>(['front']);
@@ -688,7 +801,7 @@ function QuickDesignView({ setView }: { setView: (v: string) => void }) {
       const initialPrompt = params.get('prompt');
       if (initialPrompt) setDesignIdea(initialPrompt);
     }
-    fetch('http://localhost:8000/org/1/available-templates')
+    fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/org/${currentUser.org_id}/available-templates`)
       .then(res => res.json())
       .then(data => {
         setAvailableTemplates(Array.isArray(data) ? data : []);
@@ -696,11 +809,11 @@ function QuickDesignView({ setView }: { setView: (v: string) => void }) {
         setIsLoading(false);
       })
       .catch(() => setIsLoading(false));
-  }, []);
+  }, [currentUser]);
 
   useEffect(() => {
     if (!selectedTemplateId) return;
-    fetch('http://localhost:8000/marketplaces/analyze-cost', {
+    fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/marketplaces/analyze-cost`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ template_id: selectedTemplateId, selected_areas: selectedAreas })
@@ -840,7 +953,7 @@ function QuickDesignView({ setView }: { setView: (v: string) => void }) {
   );
 }
 
-function PersonalizedRadarView({ setView }: { setView: (v: string) => void }) {
+function PersonalizedRadarView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
   const [trends, setTrends] = useState<any[]>([]);
   const [query, setQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
@@ -849,11 +962,11 @@ function PersonalizedRadarView({ setView }: { setView: (v: string) => void }) {
   const fetchDaily = async () => {
     setIsDailyLoading(true);
     try {
-      const response = await fetch('http://localhost:8000/radar/daily?user_id=1', { method: 'POST' });
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/radar/daily?user_id=${currentUser.id}`, { method: 'POST' });
       const data = await response.json();
       // Expecting AI to return a string of JSON we need to parse
       try {
-        const parsed = JSON.parse(data.replace(/```json\n?|\n?```/g, ''));
+        const parsed = typeof data === 'string' ? JSON.parse(data.replace(/```json\n?|\n?```/g, '')) : data;
         setTrends(parsed.niches || parsed);
       } catch (e) {
         console.error("Failed to parse AI results", data);
@@ -869,14 +982,14 @@ function PersonalizedRadarView({ setView }: { setView: (v: string) => void }) {
     if (!query) return;
     setIsSearching(true);
     try {
-      const response = await fetch('http://localhost:8000/radar/query', {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/radar/query`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: 1, query })
+        body: JSON.stringify({ user_id: currentUser.id, query })
       });
       const data = await response.json();
       try {
-        const parsed = JSON.parse(data.replace(/```json\n?|\n?```/g, ''));
+        const parsed = typeof data === 'string' ? JSON.parse(data.replace(/```json\n?|\n?```/g, '')) : data;
         setTrends(parsed.niches || parsed);
         setQuery('');
       } catch (e) {
