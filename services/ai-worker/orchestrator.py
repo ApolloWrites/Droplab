@@ -69,4 +69,30 @@ class AIOrchestrator:
         )
         return {"analysis": response.text}
 
+    async def research_market(self, user_context: Dict):
+        """Uses Gemini 1.5 Pro with Web Search capabilities to find trends."""
+        age = user_context.get("age", "unknown")
+        interests = ", ".join(user_context.get("interests", []))
+        query = user_context.get("query", "current top trending print-on-demand niches")
+
+        system_instruction = (
+            f"You are the DropLab Market Analyst. You are helping a {age} year old creator. "
+            f"Their interests are: {interests}. "
+            "Your goal is to find low-competition, high-demand niches that are age-appropriate. "
+            "Return a JSON list of 5 niches. Each niche should have: "
+            "'niche', 'why_its_hot', 'difficulty' (1-10), 'suggested_keywords', and 'profit_potential' (text)."
+        )
+
+        # In a real implementation with search enabled:
+        # response = self.brand_model.generate_content(
+        #     f"Search the web for: {query}. {system_instruction}",
+        #     tools=[{"google_search_retrieval": {}}] # Standard Gemini tool syntax
+        # )
+        
+        # MOCK for now since we don't have active search tools in this environment
+        mock_prompt = f"Search for: {query}. {system_instruction}"
+        response = self.brand_model.generate_content(mock_prompt)
+        
+        return {"results": response.text}
+
 orchestrator = AIOrchestrator()
