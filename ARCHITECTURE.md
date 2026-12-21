@@ -7,8 +7,10 @@
 - **Modular Design:** Keep AI engines (`services/ai-worker`), FastAPI orchestration (`services/api`), database schemas (`packages/db`), and frontends (`apps/droplab-creator`, `apps/droplab-parent`) cleanly separated.
 
 ## 2. Data & Storage Architecture
-- **Database:** SQLAlchemy ORM backed by SQLite locally (`sqlite:///./droplab.db`) and PostgreSQL / Supabase in production (`DATABASE_URL`).
-- **Permanent Asset Storage:** `StorageManager` in `services/ai-worker/orchestrator.py` downloads generated images and uploads them to the `droplab-assets` Supabase Storage bucket, recording every file in `AssetStorage` (`storage_path`, `public_url`, `original_url`, `asset_type`).
+- **Database:** SQLAlchemy ORM backed by SQLite locally (`sqlite:///./droplab.db`) and Supabase Pro PostgreSQL in production (`DATABASE_URL` with PgBouncer/pooler `pool_pre_ping=True`).
+- **Supabase Branching & Migrations:** Schema migrations live in `supabase/migrations/` with configuration in `supabase/config.toml` and idempotent preview seed data in `supabase/seed.sql`. GitHub PRs/feature branches automatically spin up isolated Supabase Preview Branches.
+- **Row-Level Security (RLS) & Auth Readiness:** All 21 PostgreSQL tables enforce RLS using `SECURITY DEFINER` org/user helper functions (`current_droplab_user_id`, `current_droplab_org_id`, `is_droplab_org_admin`), with `users.auth_user_id` linked to `auth.users(id)`. Backend FastAPI services use `SUPABASE_SERVICE_ROLE_KEY` for trusted operations.
+- **Permanent Asset Storage:** `StorageManager` in `services/ai-worker/orchestrator.py` downloads generated images and uploads them to the `droplab-assets` Supabase Storage bucket (with Storage RLS policies), recording every file in `AssetStorage` (`storage_path`, `public_url`, `original_url`, `asset_type`).
 - **Parental Audit Ledger:** Every credit-consuming AI generation or marketplace listing push writes an immutable record to `AuditLedger` (`org_id`, `user_id`, `action_type`, `credit_cost`, `details`, `timestamp`), surfaced in the Parent Command Center.
 - **User Configuration:** Per-user UI preferences, scoped parental rules, and Adult Mode flags are stored in `AppConfig`.
 
