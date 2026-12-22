@@ -1,4 +1,6 @@
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
@@ -45,6 +47,15 @@ if IS_SQLITE and os.getenv("SKIP_AUTO_CREATE_TABLES", "false").lower() != "true"
     Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="DropLab API")
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    print(f"VALIDATION ERROR: {exc.errors()}")
+    print(f"BODY: {await request.body()}")
+    return JSONResponse(
+        status_code=422,
+        content={"detail": exc.errors(), "body": str(await request.body())},
+    )
 
 
 def _load_orchestrator():
@@ -141,7 +152,8 @@ async def generate_logo(request: ImageGenerationRequest, db: Session = Depends(g
 
     orchestrator, AIRequest = _load_orchestrator()
     ai_response = await orchestrator.generate_image(
-        AIRequest(prompt=request.prompt, user_id=request.user_id, org_id=org.id, context_type="logo")
+        AIRequest(prompt=request.prompt, user_id=request.user_id, org_id=org.id, context_type="logo"),
+        is_adult=True
     )
 
     org.ai_credit_balance -= CREDIT_COST
@@ -406,37 +418,141 @@ async def get_org_users(org_id: int, db: Session = Depends(get_db)):
     return db.query(User).filter(User.org_id == org_id).all()
 
 
+class DraftImageRequest(BaseModel):
+    prompt: str
+    context_type: str = "character"
+    user_id: int
+    org_id: int
+    brand_id: Optional[int] = None
+    reference_image_base64: Optional[str] = None
+    reference_image_mime_type: Optional[str] = "image/jpeg"
+    reference_image_url: Optional[str] = None
+    edit_instruction: Optional[str] = None
+
+
+@app.post("/ai/draft-image")
+async def generate_draft_image(request: DraftImageRequest, db: Session = Depends(get_db)):
+    """Generates an ephemeral draft image (base64 data URL) without creating any DB entity or uploading to permanent storage."""
+    orchestrator, AIRequest = _load_orchestrator()
+
+    final_prompt = request.prompt
+    if request.brand_id:
+        brand = db.query(Brand).filter(Brand.id == request.brand_id).first()
+        if brand:
+            final_prompt = f"{request.prompt}. Brand style: '{brand.name}' ({brand.description})."
+
+    ai_response = await orchestrator.generate_image(
+        AIRequest(
+            prompt=final_prompt,
+            user_id=request.user_id,
+            org_id=request.org_id,
+            brand_id=str(request.brand_id) if request.brand_id else None,
+            context_type=request.context_type,
+            use_cache=False,
+            persist=False,
+            reference_image_base64=request.reference_image_base64,
+            reference_image_mime_type=request.reference_image_mime_type,
+            reference_image_url=request.reference_image_url,
+            edit_instruction=request.edit_instruction,
+        ),
+        is_adult=True,
+    )
+
+    _record_audit(
+        db,
+        request.org_id,
+        request.user_id,
+        "image_draft",
+        1,
+        {
+            "prompt": request.prompt,
+            "edit_instruction": request.edit_instruction,
+            "context_type": request.context_type,
+            "refined": bool(request.reference_image_base64 or request.reference_image_url),
+        },
+    )
+    db.commit()
+
+    return {
+        "draft_data_url": ai_response.get("draft_data_url"),
+        "image_base64": ai_response.get("image_base64"),
+        "mime_type": ai_response.get("mime_type"),
+        "prompt": request.prompt,
+        "error": ai_response.get("error"),
+    }
+
+
 class WorldCreate(BaseModel):
     name: str
     description: str
     org_id: int
     user_id: int
+    lore_summary: Optional[str] = None
+    approved_image_base64: Optional[str] = None
+    approved_image_mime_type: Optional[str] = "image/jpeg"
+
+
+@app.post("/worlds/draft-lore")
+async def draft_world_lore(request: WorldCreate):
+    """Generates draft world lore without saving to PostgreSQL."""
+    orchestrator, AIRequest = _load_orchestrator()
+    lore_prompt = (
+        f"Flesh out the lore for a new world called '{request.name}'. "
+        f"Base description: {request.description}. "
+        f"Provide a detailed 5-point lore summary suitable for a creative franchise."
+    )
+    ai_response = await orchestrator.manage_brand_history(
+        AIRequest(
+            prompt=lore_prompt,
+            user_id=request.user_id,
+            org_id=request.org_id,
+            context_type="world",
+        ),
+        is_adult=True,
+    )
+    return {"lore": ai_response.get("analysis", ""), "error": ai_response.get("error")}
 
 
 @app.post("/worlds/forge")
 async def forge_world(request: WorldCreate, db: Session = Depends(get_db)):
     orchestrator, AIRequest = _load_orchestrator()
 
-    lore_prompt = (
-        f"Flesh out the lore for a new world called '{request.name}'. "
-        f"Base description: {request.description}. "
-        f"Provide a detailed 5-point lore summary suitable for a kid-friendly franchise."
-    )
+    lore_text = request.lore_summary
+    if not lore_text:
+        lore_prompt = (
+            f"Flesh out the lore for a new world called '{request.name}'. "
+            f"Base description: {request.description}. "
+            f"Provide a detailed 5-point lore summary suitable for a professional franchise."
+        )
+        ai_response = await orchestrator.manage_brand_history(
+            AIRequest(
+                prompt=lore_prompt,
+                user_id=request.user_id,
+                org_id=request.org_id,
+                context_type="brand",
+            ),
+            is_adult=True,
+        )
+        lore_text = ai_response.get("analysis", request.description)
 
-    ai_response = await orchestrator.manage_brand_history(
-        AIRequest(
-            prompt=lore_prompt,
+    metadata: Dict[str, Any] = {"lore_summary": lore_text}
+    if request.approved_image_base64:
+        persisted = await orchestrator.persist_draft_image(
+            image_base64=request.approved_image_base64,
+            mime_type=request.approved_image_mime_type or "image/jpeg",
             user_id=request.user_id,
             org_id=request.org_id,
-            context_type="brand",
+            context_type="world",
+            prompt=f"World concept art for {request.name}: {request.description}",
         )
-    )
+        metadata["image_url"] = persisted["image_url"]
+        metadata["storage_path"] = persisted["storage_path"]
 
     new_world = World(
         org_id=request.org_id,
         name=request.name,
         description=request.description,
-        ai_metadata={"lore_summary": ai_response["analysis"]},
+        ai_metadata=metadata,
     )
     db.add(new_world)
     _record_audit(
@@ -453,65 +569,222 @@ async def forge_world(request: WorldCreate, db: Session = Depends(get_db)):
     return {
         "id": new_world.id,
         "name": new_world.name,
-        "lore": new_world.ai_metadata["lore_summary"],
+        "description": new_world.description,
+        "lore": metadata.get("lore_summary"),
+        "image_url": metadata.get("image_url"),
     }
+
+
+class BrandCreate(BaseModel):
+    name: str
+    description: str
+    world_id: Optional[int] = None
+    org_id: int
+    user_id: Optional[int] = None
+    approved_image_base64: Optional[str] = None
+    approved_image_mime_type: Optional[str] = "image/jpeg"
+
+
+@app.get("/org/{org_id}/brands")
+async def get_org_brands(org_id: int, db: Session = Depends(get_db)):
+    return db.query(Brand).filter(Brand.org_id == org_id).all()
+
+
+@app.post("/brands/create")
+async def create_brand(request: BrandCreate, db: Session = Depends(get_db)):
+    metadata: Dict[str, Any] = {"style_rules": "Match the visual aesthetics described in the brand mission."}
+    if request.approved_image_base64:
+        orchestrator, _ = _load_orchestrator()
+        persisted = await orchestrator.persist_draft_image(
+            image_base64=request.approved_image_base64,
+            mime_type=request.approved_image_mime_type or "image/jpeg",
+            user_id=request.user_id or 1,
+            org_id=request.org_id,
+            context_type="logo",
+            prompt=f"Brand logo for {request.name}: {request.description}",
+        )
+        metadata["image_url"] = persisted["image_url"]
+        metadata["storage_path"] = persisted["storage_path"]
+
+    new_brand = Brand(
+        org_id=request.org_id,
+        world_id=request.world_id,
+        name=request.name,
+        description=request.description,
+        ai_metadata=metadata,
+    )
+    db.add(new_brand)
+    db.commit()
+    db.refresh(new_brand)
+    return new_brand
 
 
 @app.get("/org/{org_id}/tree")
 async def get_org_tree(org_id: int, db: Session = Depends(get_db)):
+    # 1. Fetch all top-level entities for this org
     worlds = db.query(World).filter(World.org_id == org_id).all()
+    standalone_brands = db.query(Brand).filter(Brand.org_id == org_id, Brand.world_id == None).all()
+    standalone_characters = db.query(Character).join(Brand).filter(
+        Brand.org_id == org_id,
+        Brand.world_id == None,
+        Brand.name == "Standalone Heroes",
+    ).all()
+    standalone_books = db.query(Book).filter(Book.world_id == None).all()
+    standalone_designs = db.query(Design).filter(Design.org_id == org_id).order_by(Design.id.desc()).all()
 
     tree = []
+
+    # --- 1. THE WORLDS BRANCH ---
     for w in worlds:
+        w_meta = w.ai_metadata or {}
         world_node = {
             "id": f"world_{w.id}",
             "type": "world",
             "name": w.name,
+            "description": w.description,
+            "image_url": w_meta.get("image_url"),
+            "lore_summary": w_meta.get("lore_summary"),
             "children": [],
         }
-
         for b in w.brands:
+            b_meta = b.ai_metadata or {}
             brand_node = {
                 "id": f"brand_{b.id}",
                 "type": "brand",
                 "name": b.name,
+                "description": b.description,
+                "image_url": b_meta.get("image_url"),
+                "world_id": b.world_id,
                 "children": [],
             }
             for c in b.characters:
-                brand_node["children"].append(
-                    {
-                        "id": f"char_{c.id}",
-                        "type": "character",
-                        "name": c.name,
-                    }
-                )
+                brand_node["children"].append({
+                    "id": f"char_{c.id}",
+                    "type": "character",
+                    "name": c.name,
+                    "description": c.description,
+                    "image_url": c.image_url,
+                    "brand_id": c.brand_id,
+                })
             world_node["children"].append(brand_node)
-
         for bk in w.books:
-            world_node["children"].append(
-                {
-                    "id": f"book_{bk.id}",
-                    "type": "book",
-                    "name": bk.title,
-                }
-            )
-
+            world_node["children"].append({
+                "id": f"book_{bk.id}",
+                "type": "book",
+                "name": bk.title,
+                "world_id": bk.world_id,
+                "content": bk.content or {"chapters": []},
+            })
         tree.append(world_node)
+
+    # --- 2. THE STANDALONE BRANCH ---
+    standalone_node = {
+        "id": "standalone_root",
+        "type": "world",
+        "name": "Standalone Creations",
+        "description": "Unique items not tied to a specific world.",
+        "children": [],
+    }
+
+    # Add Standalone Brands (that aren't the system "Standalone Heroes" bucket)
+    for b in standalone_brands:
+        if b.name == "Standalone Heroes":
+            continue
+        b_meta = b.ai_metadata or {}
+        brand_node = {
+            "id": f"brand_{b.id}",
+            "type": "brand",
+            "name": b.name,
+            "description": b.description,
+            "image_url": b_meta.get("image_url"),
+            "children": [],
+        }
+        for c in b.characters:
+            brand_node["children"].append({
+                "id": f"char_{c.id}",
+                "type": "character",
+                "name": c.name,
+                "description": c.description,
+                "image_url": c.image_url,
+                "brand_id": c.brand_id,
+            })
+        standalone_node["children"].append(brand_node)
+
+    # Add Standalone Characters (directly under Standalone root)
+    for c in standalone_characters:
+        standalone_node["children"].append({
+            "id": f"char_{c.id}",
+            "type": "character",
+            "name": c.name,
+            "description": c.description,
+            "image_url": c.image_url,
+            "brand_id": c.brand_id,
+        })
+
+    # Add Standalone Books
+    for bk in standalone_books:
+        standalone_node["children"].append({
+            "id": f"book_{bk.id}",
+            "type": "book",
+            "name": bk.title,
+            "content": bk.content or {"chapters": []},
+        })
+
+    # Add Merch / Quick Designs
+    for d in standalone_designs:
+        standalone_node["children"].append({
+            "id": f"design_{d.id}",
+            "type": "design",
+            "name": d.title,
+            "description": d.prompt,
+            "image_url": d.image_url,
+            "status": d.status,
+            "ai_metadata": d.ai_metadata or {},
+        })
+
+    if standalone_node["children"]:
+        tree.insert(0, standalone_node)
 
     return tree
 
 
 class CharacterCreate(BaseModel):
-    brand_id: int
+    brand_id: Optional[int] = None
     name: str
     description: str
     user_id: int
     org_id: int
+    approved_image_base64: Optional[str] = None
+    approved_image_mime_type: Optional[str] = "image/jpeg"
+    approved_image_url: Optional[str] = None
 
 
 @app.post("/characters/create")
 async def create_character(request: CharacterCreate, db: Session = Depends(get_db)):
-    brand = db.query(Brand).filter(Brand.id == request.brand_id).first()
+    print(f"DEBUG: create_character request: name={request.name} brand_id={request.brand_id} has_draft={bool(request.approved_image_base64)}")
+    effective_brand_id = request.brand_id
+
+    if effective_brand_id is None:
+        standalone_brand = db.query(Brand).filter(
+            Brand.org_id == request.org_id,
+            Brand.name == "Standalone Heroes",
+            Brand.world_id == None,
+        ).first()
+
+        if not standalone_brand:
+            standalone_brand = Brand(
+                org_id=request.org_id,
+                name="Standalone Heroes",
+                description="A home for characters that travel between worlds.",
+                ai_metadata={"style_rules": "Diverse and unique styles."},
+            )
+            db.add(standalone_brand)
+            db.commit()
+            db.refresh(standalone_brand)
+
+        effective_brand_id = standalone_brand.id
+
+    brand = db.query(Brand).filter(Brand.id == effective_brand_id).first()
     if not brand:
         raise HTTPException(status_code=404, detail="Brand not found")
 
@@ -521,38 +794,318 @@ async def create_character(request: CharacterCreate, db: Session = Depends(get_d
         f"Style: Follow the brand style for '{brand.name}' ({brand.description})."
     )
 
-    ai_response = await orchestrator.generate_image(
-        AIRequest(
-            prompt=art_prompt,
+    if request.approved_image_base64:
+        ai_response = await orchestrator.persist_draft_image(
+            image_base64=request.approved_image_base64,
+            mime_type=request.approved_image_mime_type or "image/jpeg",
             user_id=request.user_id,
             org_id=request.org_id,
-            brand_id=str(request.brand_id),
             context_type="character",
+            prompt=art_prompt,
         )
-    )
+    elif request.approved_image_url:
+        ai_response = {"image_url": request.approved_image_url, "storage_path": None}
+    else:
+        ai_response = await orchestrator.generate_image(
+            AIRequest(
+                prompt=art_prompt,
+                user_id=request.user_id,
+                org_id=request.org_id,
+                brand_id=str(effective_brand_id),
+                context_type="character",
+            ),
+            is_adult=True,
+        )
 
     new_char = Character(
-        brand_id=request.brand_id,
+        brand_id=effective_brand_id,
         name=request.name,
         description=request.description,
         image_url=ai_response["image_url"],
-        ai_metadata={"seed": "static-seed-for-testing"},
+        ai_metadata={
+            "seed": "static-seed-for-testing",
+            **({"ai_error": ai_response["error"]} if ai_response.get("error") else {}),
+        },
     )
     db.add(new_char)
 
-    # _record_asset_storage(db, request.org_id, request.user_id, ai_response, "character")
     _record_audit(
         db,
         request.org_id,
         request.user_id,
-        "image_gen",
-        1,
+        "character_save",
+        0 if request.approved_image_base64 else 1,
         {"prompt": request.description, "type": "character", "name": request.name, "storage_path": ai_response.get("storage_path")},
     )
 
     db.commit()
     db.refresh(new_char)
     return new_char
+
+
+class DesignSaveRequest(BaseModel):
+    title: str
+    prompt: str
+    user_id: int
+    org_id: int
+    brand_id: Optional[int] = None
+    approved_image_base64: Optional[str] = None
+    approved_image_mime_type: Optional[str] = "image/jpeg"
+    approved_image_url: Optional[str] = None
+    product_metadata: Optional[Dict[str, Any]] = None
+
+
+@app.post("/designs/save")
+async def save_design(request: DesignSaveRequest, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == request.user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    orchestrator, AIRequest = _load_orchestrator()
+    if request.approved_image_base64:
+        ai_response = await orchestrator.persist_draft_image(
+            image_base64=request.approved_image_base64,
+            mime_type=request.approved_image_mime_type or "image/jpeg",
+            user_id=request.user_id,
+            org_id=request.org_id,
+            context_type="design",
+            prompt=request.prompt,
+        )
+    elif request.approved_image_url:
+        ai_response = {"image_url": request.approved_image_url, "storage_path": None}
+    else:
+        ai_response = await orchestrator.generate_image(
+            AIRequest(
+                prompt=request.prompt,
+                user_id=request.user_id,
+                org_id=request.org_id,
+                brand_id=str(request.brand_id) if request.brand_id else None,
+                context_type="design",
+            ),
+            is_adult=True,
+        )
+
+    new_design = Design(
+        user_id=request.user_id,
+        org_id=request.org_id,
+        brand_id=request.brand_id,
+        title=request.title,
+        prompt=request.prompt,
+        image_url=ai_response["image_url"],
+        ai_metadata=request.product_metadata or {},
+        status="pending_approval" if user.require_approval else "approved",
+    )
+    db.add(new_design)
+
+    _record_audit(
+        db,
+        request.org_id,
+        request.user_id,
+        "design_save",
+        0 if request.approved_image_base64 else 1,
+        {"title": request.title, "prompt": request.prompt, "storage_path": ai_response.get("storage_path")},
+    )
+
+    db.commit()
+    db.refresh(new_design)
+    return new_design
+
+
+# Pydantic PATCH and DELETE endpoints for editing saved entities anytime
+class WorldUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    lore_summary: Optional[str] = None
+    approved_image_base64: Optional[str] = None
+    approved_image_mime_type: Optional[str] = "image/jpeg"
+    user_id: Optional[int] = None
+
+
+class BrandUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    approved_image_base64: Optional[str] = None
+    approved_image_mime_type: Optional[str] = "image/jpeg"
+    user_id: Optional[int] = None
+
+
+class CharacterUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    approved_image_base64: Optional[str] = None
+    approved_image_mime_type: Optional[str] = "image/jpeg"
+    image_url: Optional[str] = None
+    user_id: Optional[int] = None
+
+
+class DesignUpdate(BaseModel):
+    title: Optional[str] = None
+    prompt: Optional[str] = None
+    approved_image_base64: Optional[str] = None
+    approved_image_mime_type: Optional[str] = "image/jpeg"
+    product_metadata: Optional[Dict[str, Any]] = None
+    user_id: Optional[int] = None
+
+
+@app.patch("/worlds/{world_id}")
+async def update_world(world_id: int, request: WorldUpdate, db: Session = Depends(get_db)):
+    world = db.query(World).filter(World.id == world_id).first()
+    if not world:
+        raise HTTPException(status_code=404, detail="World not found")
+    if request.name is not None:
+        world.name = request.name
+    if request.description is not None:
+        world.description = request.description
+    meta = dict(world.ai_metadata or {})
+    if request.lore_summary is not None:
+        meta["lore_summary"] = request.lore_summary
+    if request.approved_image_base64:
+        orchestrator, _ = _load_orchestrator()
+        persisted = await orchestrator.persist_draft_image(
+            image_base64=request.approved_image_base64,
+            mime_type=request.approved_image_mime_type or "image/jpeg",
+            user_id=request.user_id or 1,
+            org_id=world.org_id,
+            context_type="world",
+            prompt=f"World concept art for {world.name}: {world.description}",
+        )
+        meta["image_url"] = persisted["image_url"]
+    world.ai_metadata = meta
+    from sqlalchemy.orm.attributes import flag_modified
+    flag_modified(world, "ai_metadata")
+    db.commit()
+    db.refresh(world)
+    return world
+
+
+@app.delete("/worlds/{world_id}")
+async def delete_world(world_id: int, db: Session = Depends(get_db)):
+    world = db.query(World).filter(World.id == world_id).first()
+    if not world:
+        raise HTTPException(status_code=404, detail="World not found")
+    db.query(Brand).filter(Brand.world_id == world_id).update({"world_id": None})
+    db.query(Book).filter(Book.world_id == world_id).update({"world_id": None})
+    db.delete(world)
+    db.commit()
+    return {"deleted": True, "id": world_id}
+
+
+@app.patch("/brands/{brand_id}")
+async def update_brand(brand_id: int, request: BrandUpdate, db: Session = Depends(get_db)):
+    brand = db.query(Brand).filter(Brand.id == brand_id).first()
+    if not brand:
+        raise HTTPException(status_code=404, detail="Brand not found")
+    if request.name is not None:
+        brand.name = request.name
+    if request.description is not None:
+        brand.description = request.description
+    if request.approved_image_base64:
+        orchestrator, _ = _load_orchestrator()
+        persisted = await orchestrator.persist_draft_image(
+            image_base64=request.approved_image_base64,
+            mime_type=request.approved_image_mime_type or "image/jpeg",
+            user_id=request.user_id or 1,
+            org_id=brand.org_id,
+            context_type="logo",
+            prompt=f"Brand logo for {brand.name}: {brand.description}",
+        )
+        meta = dict(brand.ai_metadata or {})
+        meta["image_url"] = persisted["image_url"]
+        brand.ai_metadata = meta
+        from sqlalchemy.orm.attributes import flag_modified
+        flag_modified(brand, "ai_metadata")
+    db.commit()
+    db.refresh(brand)
+    return brand
+
+
+@app.delete("/brands/{brand_id}")
+async def delete_brand(brand_id: int, db: Session = Depends(get_db)):
+    brand = db.query(Brand).filter(Brand.id == brand_id).first()
+    if not brand:
+        raise HTTPException(status_code=404, detail="Brand not found")
+    db.delete(brand)
+    db.commit()
+    return {"deleted": True, "id": brand_id}
+
+
+@app.patch("/characters/{char_id}")
+async def update_character(char_id: int, request: CharacterUpdate, db: Session = Depends(get_db)):
+    char = db.query(Character).filter(Character.id == char_id).first()
+    if not char:
+        raise HTTPException(status_code=404, detail="Character not found")
+    if request.name is not None:
+        char.name = request.name
+    if request.description is not None:
+        char.description = request.description
+    if request.approved_image_base64:
+        orchestrator, _ = _load_orchestrator()
+        org_id = char.brand.org_id if char.brand else 1
+        persisted = await orchestrator.persist_draft_image(
+            image_base64=request.approved_image_base64,
+            mime_type=request.approved_image_mime_type or "image/jpeg",
+            user_id=request.user_id or 1,
+            org_id=org_id,
+            context_type="character",
+            prompt=f"Character design for {char.name}: {char.description}",
+        )
+        char.image_url = persisted["image_url"]
+    elif request.image_url is not None:
+        char.image_url = request.image_url
+    db.commit()
+    db.refresh(char)
+    return char
+
+
+@app.delete("/characters/{char_id}")
+async def delete_character(char_id: int, db: Session = Depends(get_db)):
+    char = db.query(Character).filter(Character.id == char_id).first()
+    if not char:
+        raise HTTPException(status_code=404, detail="Character not found")
+    db.query(Outfit).filter(Outfit.character_id == char_id).delete()
+    db.query(Emote).filter(Emote.character_id == char_id).delete()
+    db.delete(char)
+    db.commit()
+    return {"deleted": True, "id": char_id}
+
+
+@app.patch("/designs/{design_id}")
+async def update_design(design_id: int, request: DesignUpdate, db: Session = Depends(get_db)):
+    design = db.query(Design).filter(Design.id == design_id).first()
+    if not design:
+        raise HTTPException(status_code=404, detail="Design not found")
+    if request.title is not None:
+        design.title = request.title
+    if request.prompt is not None:
+        design.prompt = request.prompt
+    if request.product_metadata is not None:
+        design.ai_metadata = request.product_metadata
+        from sqlalchemy.orm.attributes import flag_modified
+        flag_modified(design, "ai_metadata")
+    if request.approved_image_base64:
+        orchestrator, _ = _load_orchestrator()
+        persisted = await orchestrator.persist_draft_image(
+            image_base64=request.approved_image_base64,
+            mime_type=request.approved_image_mime_type or "image/jpeg",
+            user_id=request.user_id or design.user_id,
+            org_id=design.org_id,
+            context_type="design",
+            prompt=design.prompt,
+        )
+        design.image_url = persisted["image_url"]
+    db.commit()
+    db.refresh(design)
+    return design
+
+
+@app.delete("/designs/{design_id}")
+async def delete_design(design_id: int, db: Session = Depends(get_db)):
+    design = db.query(Design).filter(Design.id == design_id).first()
+    if not design:
+        raise HTTPException(status_code=404, detail="Design not found")
+    db.delete(design)
+    db.commit()
+    return {"deleted": True, "id": design_id}
 
 
 class CharacterActionRequest(BaseModel):
@@ -571,7 +1124,8 @@ async def preview_outfit(request: CharacterActionRequest, db: Session = Depends(
     orchestrator, AIRequest = _load_orchestrator()
     art_prompt = f"New outfit for {char.name}: {request.prompt}. Maintain character consistency."
     ai_response = await orchestrator.generate_image(
-        AIRequest(prompt=art_prompt, user_id=request.user_id, org_id=request.org_id, context_type="outfit")
+        AIRequest(prompt=art_prompt, user_id=request.user_id, org_id=request.org_id, context_type="outfit"),
+        is_adult=True
     )
 
     preview = Outfit(
@@ -644,7 +1198,8 @@ async def take_snapshot(request: SnapshotRequest, db: Session = Depends(get_db))
             org_id=request.org_id,
             brand_id=str(brand.id) if brand else None,
             context_type="snapshot",
-        )
+        ),
+        is_adult=True
     )
 
     new_design = Design(
@@ -694,6 +1249,111 @@ class StoryGenerateRequest(BaseModel):
     org_id: int
 
 
+class BookDraftChapterRequest(BaseModel):
+    book_title: str
+    prompt: str
+    world_id: Optional[int] = None
+    user_id: int
+    org_id: int
+
+
+class BookSaveRequest(BaseModel):
+    book_id: Optional[int] = None
+    world_id: Optional[int] = None
+    title: str
+    chapters: List[Dict[str, Any]]
+    user_id: int
+    org_id: int
+
+
+@app.post("/books/draft-chapter")
+async def draft_chapter(request: BookDraftChapterRequest, db: Session = Depends(get_db)):
+    """Drafts a story chapter with Claude without writing to PostgreSQL."""
+    world = db.query(World).filter(World.id == request.world_id).first() if request.world_id else None
+    characters = db.query(Character).join(Brand).filter(Brand.world_id == world.id).all() if world else []
+    char_context = "\n".join([f"- {c.name}: {c.description}" for c in characters])
+
+    orchestrator, AIRequest = _load_orchestrator()
+    context = f"World Lore: {world.description}\n" if world else ""
+    if world and world.ai_metadata:
+        context += f"Detailed Lore: {world.ai_metadata.get('lore_summary', '')}\n"
+    if char_context:
+        context += f"Established Characters: {char_context}\n"
+
+    story_prompt = (
+        f"{context}\n"
+        f"Write an engaging, vivid storybook page/chapter for '{request.book_title}'. "
+        f"Prompt: {request.prompt}. Keep it crisp (2-4 paragraphs) so it reads nicely on a two-page book spread."
+    )
+    ai_response = await orchestrator.generate_story(
+        AIRequest(
+            prompt=story_prompt,
+            user_id=request.user_id,
+            org_id=request.org_id,
+            context_type="story",
+        ),
+        is_adult=True,
+    )
+    if ai_response.get("error"):
+        return {"text": "", "error": ai_response["error"]}
+    return {"text": ai_response.get("text", "")}
+
+
+@app.post("/books/save")
+async def save_book(request: BookSaveRequest, db: Session = Depends(get_db)):
+    """Creates or updates a Book and uploads any newly approved draft chapter illustrations to Supabase Storage."""
+    orchestrator, _ = _load_orchestrator()
+    persisted_chapters: List[Dict[str, Any]] = []
+    for idx, ch in enumerate(request.chapters):
+        chapter_copy = {
+            "title": ch.get("title") or f"Page {idx + 1}",
+            "text": ch.get("text") or "",
+            "illustration_url": ch.get("illustration_url"),
+        }
+        if ch.get("approved_image_base64"):
+            uploaded = await orchestrator.persist_draft_image(
+                image_base64=ch["approved_image_base64"],
+                mime_type=ch.get("approved_image_mime_type") or "image/jpeg",
+                user_id=request.user_id,
+                org_id=request.org_id,
+                context_type="book_illustration",
+                prompt=f"Book illustration for {request.title} - {chapter_copy['title']}",
+            )
+            chapter_copy["illustration_url"] = uploaded["image_url"]
+        persisted_chapters.append(chapter_copy)
+
+    if request.book_id:
+        book = db.query(Book).filter(Book.id == request.book_id).first()
+        if not book:
+            raise HTTPException(status_code=404, detail="Book not found")
+        book.title = request.title
+        book.world_id = request.world_id
+        book.content = {"chapters": persisted_chapters}
+        from sqlalchemy.orm.attributes import flag_modified
+        flag_modified(book, "content")
+    else:
+        book = Book(
+            world_id=request.world_id,
+            title=request.title,
+            content={"chapters": persisted_chapters},
+        )
+        db.add(book)
+
+    db.commit()
+    db.refresh(book)
+    return book
+
+
+@app.delete("/books/{book_id}")
+async def delete_book(book_id: int, db: Session = Depends(get_db)):
+    book = db.query(Book).filter(Book.id == book_id).first()
+    if not book:
+        raise HTTPException(status_code=404, detail="Book not found")
+    db.delete(book)
+    db.commit()
+    return {"deleted": True, "id": book_id}
+
+
 @app.post("/books/create")
 async def create_book(request: BookCreate, db: Session = Depends(get_db)):
     new_book = Book(
@@ -737,7 +1397,8 @@ async def generate_chapter(request: StoryGenerateRequest, db: Session = Depends(
             org_id=request.org_id,
             brand_id=str(book.id),
             context_type="story",
-        )
+        ),
+        is_adult=True
     )
 
     new_chapter = {"title": f"Chapter {len(book.content['chapters']) + 1}", "text": ai_response["text"]}
@@ -807,7 +1468,8 @@ async def illustrate_chapter(request: IllustrationRequest, db: Session = Depends
             org_id=request.org_id,
             brand_id=str(book.id),
             context_type="book_illustration",
-        )
+        ),
+        is_adult=True
     )
 
     book.content["chapters"][request.chapter_index]["illustration_url"] = ai_response["image_url"]
@@ -1011,7 +1673,7 @@ async def get_daily_radar(user_id: int, db: Session = Depends(get_db)):
         "query": "top 5 trending low-competition POD niches today",
     }
 
-    ai_response = await orchestrator.research_market(user_context)
+    ai_response = await orchestrator.research_market(user_context, is_adult=True)
 
     new_log = ResearchLog(
         user_id=user_id,
@@ -1043,7 +1705,7 @@ async def query_radar(request: RadarQueryRequest, db: Session = Depends(get_db))
         "query": request.query,
     }
 
-    ai_response = await orchestrator.research_market(user_context)
+    ai_response = await orchestrator.research_market(user_context, is_adult=True)
 
     new_log = ResearchLog(
         user_id=request.user_id,

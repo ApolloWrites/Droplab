@@ -1,30 +1,108 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useRouter } from 'next/navigation';
-import CharacterViewer from '@/components/CharacterViewer';
+import { CharacterPose } from '@/components/CharacterViewer';
+import StudioShell from '@/components/studio/StudioShell';
+import AICopilotPanel from '@/components/studio/AICopilotPanel';
+import CharacterCanvas from '@/components/studio/CharacterCanvas';
+import MerchCanvas from '@/components/studio/MerchCanvas';
+import StoryCanvas from '@/components/studio/StoryCanvas';
+import BrandWorldCanvas from '@/components/studio/BrandWorldCanvas';
+import RadarCanvas from '@/components/studio/RadarCanvas';
+import {
+  CreatorUser,
+  DraftVariant,
+  MODE_META,
+  StoryPage,
+  StudioMode,
+  ThemeMode,
+  TreeNodeData,
+} from '@/components/studio/types';
 
-export default function CreatorDashboard() {
-  const [view, setView] = useState('hub'); // hub, create-world, create-brand, quick-design
-  const [currentUser, setCurrentUser] = useState<any>(null);
-  const [isLoading, setIsLoading] = useState(true);
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+
+const DEFAULT_STORY_PAGE: StoryPage = {
+  title: 'Page 1',
+  text: '',
+  illustration_url: null,
+};
+
+export default function CreatorStudioWorkspace() {
   const router = useRouter();
+  const [currentUser, setCurrentUser] = useState<CreatorUser | null>(null);
+  const [isLoadingAuth, setIsLoadingAuth] = useState(true);
 
+  // Theme (Light Youthful default for Kids Mode + Dark Studio toggle)
+  const [theme, setTheme] = useState<ThemeMode>('light');
+
+  // Workspace data
+  const [mode, setMode] = useState<StudioMode>('character');
+  const [tree, setTree] = useState<TreeNodeData[]>([]);
+  const [brands, setBrands] = useState<any[]>([]);
+  const [credits, setCredits] = useState<number | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Active item state (null = new unsaved creation)
+  const [selectedNode, setSelectedNode] = useState<TreeNodeData | null>(null);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [parentLinkId, setParentLinkId] = useState('');
+  const [loreSummary, setLoreSummary] = useState('');
+  const [pose, setPose] = useState<CharacterPose>('idle');
+
+  // Visual drafts (ephemeral until Approve & Save)
+  const [drafts, setDrafts] = useState<DraftVariant[]>([]);
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+  const [refineInput, setRefineInput] = useState('');
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [loadingMessage, setLoadingMessage] = useState('Generating artwork with Gemini...');
+  const [generationError, setGenerationError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isDraftingLore, setIsDraftingLore] = useState(false);
+
+  // Merch mode state
+  const [productType, setProductType] = useState<'tshirt' | 'mug' | 'sticker'>('tshirt');
+  const [productColor, setProductColor] = useState('#f8fafc');
+  const [artworkScale, setArtworkScale] = useState(82);
+  const [availableTemplates, setAvailableTemplates] = useState<any[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState('');
+  const [selectedAreas, setSelectedAreas] = useState<string[]>(['front']);
+  const [costAnalysis, setCostAnalysis] = useState<any>(null);
+
+  // Story mode state
+  const [storyPages, setStoryPages] = useState<StoryPage[]>([{ ...DEFAULT_STORY_PAGE }]);
+  const [activePageIndex, setActivePageIndex] = useState(0);
+  const [isDraftingProse, setIsDraftingProse] = useState(false);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3200);
+  }, []);
+
+  // 1. Auth & Profile bootstrap (preserves existing Supabase + auto-healing flow)
   useEffect(() => {
+    const savedLocalTheme = typeof window !== 'undefined' ? window.localStorage.getItem('droplab-theme') : null;
+    if (savedLocalTheme === 'dark' || savedLocalTheme === 'light') {
+      setTheme(savedLocalTheme);
+    }
+
     const checkUser = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
       if (!session) {
         router.push('/login');
         return;
       }
 
       try {
-        const profileResp = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/auth/profile/${session.user.id}`);
+        const profileResp = await fetch(`${API_URL}/auth/profile/${session.user.id}`);
         if (profileResp.ok) {
           const userData = await profileResp.json();
           setCurrentUser(userData);
-          setIsLoading(false);
+          setIsLoadingAuth(false);
           return;
         }
       } catch (e) {
@@ -38,10 +116,8 @@ export default function CreatorDashboard() {
         .single();
 
       if (error || !userData) {
-        console.error('User record not found');
-        // AUTO-HEALING for Creator app as well
         try {
-          const createResp = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/org/1/users`, {
+          const createResp = await fetch(`${API_URL}/org/1/users`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -50,19 +126,15 @@ export default function CreatorDashboard() {
               full_name: session.user.user_metadata?.full_name,
               role: 'creator',
               require_approval: true,
-              auth_user_id: session.user.id
+              auth_user_id: session.user.id,
             }),
           });
-          
           if (createResp.ok) {
-            const retryResp = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/auth/profile/${session.user.id}`);
+            const retryResp = await fetch(`${API_URL}/auth/profile/${session.user.id}`);
             if (retryResp.ok) {
-              const retryData = await retryResp.json();
-              if (retryData) {
-                setCurrentUser(retryData);
-                setIsLoading(false);
-                return;
-              }
+              setCurrentUser(await retryResp.json());
+              setIsLoadingAuth(false);
+              return;
             }
           }
         } catch (e) {
@@ -72,1047 +144,1044 @@ export default function CreatorDashboard() {
       }
 
       setCurrentUser(userData);
-      setIsLoading(false);
+      setIsLoadingAuth(false);
     };
+
     checkUser();
   }, [router]);
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
-        <div className="text-2xl font-black text-slate-300 animate-pulse uppercase tracking-[0.2em]">Loading Lab...</div>
-      </div>
-    );
-  }
-
-  return (
-    <main className="min-h-screen bg-[#F8FAFC] p-6 lg:p-12 font-sans text-slate-900">
-      <div className="max-w-7xl mx-auto">
-        {/* Header with User Info */}
-        <header className="flex justify-between items-center mb-12">
-          <nav className="flex items-center gap-2 text-sm font-bold text-slate-400">
-            <button onClick={() => setView('hub')} className="hover:text-blue-600 transition-colors uppercase">DROPLAB HUB</button>
-            {currentUser?.role === 'admin' && (
-              <>
-                <span>/</span>
-                <a 
-                  href={process.env.NEXT_PUBLIC_PARENT_URL || "http://localhost:3001"} 
-                  target="_blank" 
-                  rel="noopener noreferrer"
-                  className="hover:text-indigo-600 transition-colors uppercase text-indigo-400"
-                >
-                  Parent Control 🛡️
-                </a>
-              </>
-            )}
-            {view !== 'hub' && (
-              <>
-                <span>/</span>
-                <span className="text-blue-600 uppercase tracking-wider">{view.replace('-', ' ')}</span>
-              </>
-            )}
-          </nav>
-          <div className="flex items-center gap-4">
-            <div className="text-right">
-              <div className="text-xs font-black text-slate-400 uppercase tracking-widest">Active Creator</div>
-              <div className="font-black text-slate-900">{currentUser?.username}</div>
-            </div>
-            <div className="w-12 h-12 bg-blue-600 text-white rounded-2xl flex items-center justify-center font-black text-xl shadow-lg">
-              {currentUser?.username?.[0]?.toUpperCase()}
-            </div>
-            <button 
-              onClick={async () => {
-                await supabase.auth.signOut();
-                router.push('/login');
-              }}
-              className="p-2 hover:bg-slate-100 rounded-xl transition-colors text-slate-400"
-              title="Sign Out"
-            >
-              🚪
-            </button>
-          </div>
-        </header>
-
-        {view === 'hub' && <HubView setView={setView} currentUser={currentUser} />}
-        {view === 'create-world' && <CreateWorldView setView={setView} currentUser={currentUser} />}
-        {view === 'create-brand' && <CreateBrandView setView={setView} currentUser={currentUser} />}
-        {view === 'create-character' && <CreateCharacterView setView={setView} currentUser={currentUser} />}
-        {view === 'story-lab' && <StoryLabView setView={setView} currentUser={currentUser} />}
-        {view === 'quick-design' && <QuickDesignView setView={setView} currentUser={currentUser} />}
-        {view === 'radar' && <PersonalizedRadarView setView={setView} currentUser={currentUser} />}
-      </div>
-    </main>
-  );
-}
-
-function HubView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
-  const [tree, setTree] = useState<any[]>([]);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-
-  useEffect(() => {
+  // 2. Load org tree, brands, credits, templates, and saved theme preference
+  const refreshWorkspaceData = useCallback(async () => {
     if (!currentUser?.org_id) return;
-    fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/org/${currentUser.org_id}/tree`)
-      .then(res => res.json())
-      .then(data => {
-        setTree(data);
-        const initial: Record<string, boolean> = {};
-        data.forEach((w: any) => {
-          initial[w.id] = true;
-          w.children?.forEach((c: any) => {
-            initial[c.id] = true;
-          });
-        });
-        setExpanded(initial);
-      });
+    try {
+      const [treeRes, brandsRes, creditsRes] = await Promise.all([
+        fetch(`${API_URL}/org/${currentUser.org_id}/tree`),
+        fetch(`${API_URL}/org/${currentUser.org_id}/brands`),
+        fetch(`${API_URL}/org/${currentUser.org_id}/credits`),
+      ]);
+      if (treeRes.ok) {
+        const treeData = await treeRes.json();
+        setTree(Array.isArray(treeData) ? treeData : []);
+      }
+      if (brandsRes.ok) {
+        const brandData = await brandsRes.json();
+        setBrands(Array.isArray(brandData) ? brandData : []);
+      }
+      if (creditsRes.ok) {
+        const credData = await creditsRes.json();
+        if (typeof credData?.balance === 'number') setCredits(credData.balance);
+      }
+    } catch (e) {
+      console.error('Failed to refresh workspace data:', e);
+    }
   }, [currentUser]);
 
-  const toggle = (id: string) => setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
+  useEffect(() => {
+    if (!currentUser) return;
+    refreshWorkspaceData();
 
-  return (
-    <div className="animate-in fade-in duration-500">
-      <header className="mb-12">
-        <h1 className="text-5xl font-black tracking-tight mb-4">What are we building today? 🚀</h1>
-        <p className="text-xl text-slate-500 font-medium">Create a new universe or drop some fresh merch.</p>
-      </header>
+    // Load user UI theme preference
+    fetch(`${API_URL}/user/${currentUser.id}/config`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => {
+        const savedTheme = cfg?.ui_settings?.theme;
+        if (savedTheme === 'light' || savedTheme === 'dark') {
+          setTheme(savedTheme);
+          window.localStorage.setItem('droplab-theme', savedTheme);
+        }
+      })
+      .catch(() => {});
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-        <Card 
-          title="New World" 
-          desc="Build a whole universe with its own rules, history, and magic."
-          icon="🌎"
-          color="bg-emerald-500"
-          onClick={() => setView('create-world')}
-        />
-        <Card 
-          title="New Brand" 
-          desc="Create a character series or a brand identity."
-          icon="✨"
-          color="bg-blue-500"
-          onClick={() => setView('create-brand')}
-        />
-        <Card 
-          title="New Character" 
-          desc="Add a persistent character to one of your brands."
-          icon="🐱"
-          color="bg-purple-500"
-          onClick={() => setView('create-character')}
-        />
-        <Card 
-          title="Story Lab" 
-          desc="Write books and series in your universes with Claude."
-          icon="📖"
-          color="bg-indigo-500"
-          onClick={() => setView('story-lab')}
-        />
-        <Card 
-          title="Quick Design" 
-          desc="Just need a one-off shirt or sticker? Start here."
-          icon="⚡"
-          color="bg-amber-500"
-          onClick={() => setView('quick-design')}
-        />
-        <Card 
-          title="Niche Radar" 
-          desc="See what's hot right now and find easy-to-sell ideas."
-          icon="📡"
-          color="bg-rose-500"
-          onClick={() => setView('radar')}
-        />
-      </div>
+    // Load POD vendor templates
+    fetch(`${API_URL}/org/${currentUser.org_id}/available-templates`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((data) => {
+        if (Array.isArray(data)) {
+          setAvailableTemplates(data);
+          if (data.length > 0) setSelectedTemplateId(data[0].id);
+        }
+      })
+      .catch(() => {});
+  }, [currentUser, refreshWorkspaceData]);
 
-      <section className="mt-16">
-        <h2 className="text-2xl font-bold mb-8 flex items-center gap-3">
-          The Universe Tree <span className="text-sm font-normal text-slate-400 font-mono bg-slate-100 px-3 py-1 rounded-full">Interactive View</span>
-        </h2>
-        <div className="bg-white rounded-[2.5rem] p-10 border border-slate-100 shadow-xl overflow-hidden">
-          {tree.length === 0 ? (
-            <div className="text-center py-12 text-slate-400 font-medium italic">
-              Your universe is empty... for now. ✨
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {tree.map(node => (
-                <TreeNode key={node.id} node={node} expanded={expanded} onToggle={toggle} />
-              ))}
-            </div>
-          )}
-        </div>
-      </section>
-    </div>
-  );
-}
-
-function TreeNode({ node, expanded, onToggle, depth = 0 }: { node: any, expanded: any, onToggle: any, depth?: number }) {
-  const isExpanded = expanded[node.id];
-  const hasChildren = node.children && node.children.length > 0;
-  
-  const icons: Record<string, string> = {
-    world: '🌎',
-    brand: '✨',
-    character: '🐱',
-    book: '📖'
-  };
-
-  const colors: Record<string, string> = {
-    world: 'bg-emerald-50 border-emerald-100 text-emerald-700',
-    brand: 'bg-blue-50 border-blue-100 text-blue-700',
-    character: 'bg-purple-50 border-purple-100 text-purple-700',
-    book: 'bg-amber-50 border-amber-100 text-amber-700'
-  };
-
-  return (
-    <div className="animate-in slide-in-from-left-4 duration-300">
-      <div 
-        onClick={() => hasChildren && onToggle(node.id)}
-        className={`flex items-center gap-4 p-4 rounded-2xl border transition-all ${colors[node.type]} ${hasChildren ? 'cursor-pointer hover:scale-[1.02] shadow-sm' : ''}`}
-        style={{ marginLeft: `${depth * 48}px` }}
-      >
-        <span className="text-2xl">{icons[node.type]}</span>
-        <div className="flex-1">
-          <div className="font-black uppercase tracking-tight">{node.name}</div>
-          <div className="text-[10px] font-bold opacity-60 uppercase tracking-widest">{node.type}</div>
-        </div>
-        {hasChildren && (
-          <span className={`text-xl transition-transform ${isExpanded ? 'rotate-90' : ''}`}>▶</span>
-        )}
-      </div>
-      {isExpanded && hasChildren && (
-        <div className="mt-4 space-y-4">
-          {node.children.map((child: any) => (
-            <TreeNode key={child.id} node={child} expanded={expanded} onToggle={onToggle} depth={depth + 1} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function CreateWorldView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [isForging, setIsForging] = useState(false);
-  const [forgedWorld, setForgedWorld] = useState<{ name: string; lore: string } | null>(null);
-
-  const handleForge = async () => {
-    setIsForging(true);
-    try {
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/worlds/forge`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name,
-          description,
-          org_id: currentUser.org_id,
-          user_id: currentUser.id
-        }),
-      });
-      const data = await response.json();
-      setForgedWorld(data);
-    } catch (err) {
-      console.error(err);
-      alert('The forge is too hot! Try again in a moment.');
-    } finally {
-      setIsForging(false);
-    }
-  };
-
-  if (forgedWorld) {
-    return (
-      <div className="max-w-3xl animate-in zoom-in duration-500 bg-white p-12 rounded-[3rem] border border-emerald-100 shadow-2xl">
-        <h2 className="text-5xl font-black mb-6 text-emerald-600">The World of {forgedWorld.name} is Born! 🌎✨</h2>
-        <div className="prose prose-emerald lg:prose-xl text-slate-700 whitespace-pre-wrap leading-relaxed italic mb-10">
-          {forgedWorld.lore}
-        </div>
-        <div className="flex gap-4">
-          <button onClick={() => setView('create-brand')} className="flex-1 py-6 bg-emerald-500 text-white rounded-2xl font-black text-xl shadow-lg hover:bg-emerald-600">START A BRAND HERE ✨</button>
-          <button onClick={() => setView('hub')} className="px-8 py-6 bg-slate-100 text-slate-500 rounded-2xl font-bold">BACK TO HUB</button>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="max-w-2xl animate-in slide-in-from-bottom-8 duration-500">
-      <h2 className="text-4xl font-black mb-4 text-emerald-600">Forge a New World 🌎</h2>
-      <p className="text-slate-500 mb-8">Tell the AI Brand Historian (Gemini) about your world's laws, climate, and history.</p>
-      <div className="space-y-6">
-        <div className="space-y-2">
-          <label className="text-sm font-bold text-slate-400 uppercase tracking-wider">World Name</label>
-          <input 
-            type="text" 
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. The Floating Isles of Arcania" 
-            className="w-full p-4 rounded-2xl bg-white border border-slate-200 focus:border-emerald-500 outline-none transition-all text-lg font-medium" 
-          />
-        </div>
-        <div className="space-y-2">
-          <label className="text-sm font-bold text-slate-400 uppercase tracking-wider">World Laws & Lore</label>
-          <textarea 
-            rows={6} 
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="How does magic work? Who lives here? What is the main conflict?" 
-            className="w-full p-4 rounded-2xl bg-white border border-slate-200 focus:border-emerald-500 outline-none transition-all text-lg font-medium" 
-          />
-        </div>
-        <button 
-          onClick={handleForge}
-          disabled={isForging || !name || !description}
-          className={`w-full py-6 rounded-2xl font-black text-xl shadow-lg transition-all hover:-translate-y-1 ${
-            isForging ? 'bg-slate-300' : 'bg-emerald-500 hover:bg-emerald-600 text-white'
-          }`}
-        >
-          {isForging ? 'FORGING UNIVERSE...' : 'CREATE UNIVERSE ✨'}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function CreateBrandView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
-  return (
-    <div className="max-w-2xl animate-in slide-in-from-bottom-8 duration-500">
-      <h2 className="text-4xl font-black mb-4 text-blue-600">Start a New Brand ✨</h2>
-      <p className="text-slate-500 mb-8">Connect this brand to a world, or start it as a standalone series.</p>
-      <div className="space-y-6">
-        <div className="space-y-2">
-          <label className="text-sm font-bold text-slate-400 uppercase tracking-wider">Brand Name</label>
-          <input type="text" placeholder="e.g. Galactic Guardians" className="w-full p-4 rounded-2xl bg-white border border-slate-200 focus:border-blue-500 outline-none transition-all text-lg font-medium" />
-        </div>
-        <div className="space-y-2">
-          <label className="text-sm font-bold text-slate-400 uppercase tracking-wider">Link to World (Optional)</label>
-          <select className="w-full p-4 rounded-2xl bg-white border border-slate-200 focus:border-blue-500 outline-none transition-all text-lg font-medium">
-            <option>Standalone (No World)</option>
-            <option>Cosmic Chronicles</option>
-          </select>
-        </div>
-        <div className="space-y-2">
-          <label className="text-sm font-bold text-slate-400 uppercase tracking-wider">Brand Description</label>
-          <textarea rows={4} placeholder="What is this brand about? Who is the target audience?" className="w-full p-4 rounded-2xl bg-white border border-slate-200 focus:border-blue-500 outline-none transition-all text-lg font-medium" />
-        </div>
-        <button className="w-full py-6 bg-blue-500 text-white rounded-2xl font-black text-xl shadow-lg hover:bg-blue-600 transition-all hover:-translate-y-1">START BRAND ✨</button>
-      </div>
-    </div>
-  );
-}
-
-function CreateCharacterView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [brandId, setBrandId] = useState('');
-  const [isCreating, setIsCreating] = useState(false);
-  const [result, setResult] = useState<any>(null);
-  
-  const [outfitPrompt, setOutfitPrompt] = useState('');
-  const [isGeneratingOutfit, setIsGeneratingOutfit] = useState(false);
-  const [previewOutfit, setPreviewOutfit] = useState<any>(null);
-  const [isTakingSnapshot, setIsTakingSnapshot] = useState(false);
-  const [snapshotResult, setSnapshotResult] = useState<any>(null);
-  const [activePose, setActivePose] = useState<string>('idle');
-
-  const handleCreate = async () => {
-    setIsCreating(true);
-    try {
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/characters/create`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          brand_id: parseInt(brandId),
-          name,
-          description,
-          user_id: currentUser.id,
-          org_id: currentUser.org_id
-        }),
-      });
-      const data = await response.json();
-      setResult(data);
-    } catch (err) {
-      console.error(err);
-      alert('Could not create character right now.');
-    } finally {
-      setIsCreating(false);
-    }
-  };
-
-  const handlePreviewOutfit = async () => {
-    if (!outfitPrompt || !result) return;
-    setIsGeneratingOutfit(true);
-    try {
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/characters/preview-outfit`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          character_id: result.id,
-          prompt: outfitPrompt,
-          user_id: currentUser.id,
-          org_id: currentUser.org_id
-        }),
-      });
-      const data = await response.json();
-      setPreviewOutfit(data);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsGeneratingOutfit(false);
-    }
-  };
-
-  const handleApproveOutfit = async () => {
-    if (!previewOutfit) return;
-    try {
-      await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/outfits/${previewOutfit.id}/approve`, {
-        method: 'POST',
-      });
-      alert('Outfit added to character collection! 👗✨');
-      setPreviewOutfit(null);
-      setOutfitPrompt('');
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
-  const handleTakeSnapshot = async () => {
-    const bgPrompt = window.prompt("Where is your hero? (e.g. 'Standing on the crystal mountains')");
-    if (!bgPrompt || !result) return;
-
-    setIsTakingSnapshot(true);
-    try {
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/characters/snapshot`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          character_id: result.id,
-          background_prompt: bgPrompt,
-          pose: activePose,
-          user_id: currentUser.id,
-          org_id: currentUser.org_id
-        }),
-      });
-      const data = await response.json();
-      setSnapshotResult(data);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsTakingSnapshot(false);
-    }
-  };
-
-  if (result) {
-    return (
-      <div className="max-w-4xl mx-auto animate-in zoom-in duration-500 grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
-        <div className="bg-white p-12 rounded-[3rem] border border-purple-100 shadow-2xl text-center">
-          <h2 className="text-4xl font-black mb-6 text-purple-600">{result.name} is here! 🐱✨</h2>
-          <div className="aspect-square w-full bg-slate-100 rounded-3xl overflow-hidden border-4 border-purple-200 mb-8 shadow-inner flex items-center justify-center">
-             <img src={result.image_url} alt={result.name} className="w-full h-full object-cover" />
-          </div>
-          <div className="flex flex-col gap-4">
-            <button onClick={() => setView('hub')} className="w-full py-6 bg-purple-500 text-white rounded-2xl font-black text-xl shadow-lg hover:bg-purple-600">VIEW IN TREE</button>
-            <button onClick={() => setResult(null)} className="w-full py-6 bg-slate-100 text-slate-500 rounded-2xl font-bold">CREATE ANOTHER</button>
-          </div>
-        </div>
-
-        <div className="space-y-6">
-          <h3 className="text-2xl font-black text-slate-900 px-4">3D Character View 🎮</h3>
-          <CharacterViewer pose={activePose as any} />
-          
-          <div className="bg-indigo-900 rounded-[2rem] p-8 text-white shadow-xl">
-             <h4 className="font-bold mb-6 uppercase tracking-widest text-xs opacity-60">Studio Controls</h4>
-             
-             {!previewOutfit ? (
-               <div className="space-y-8">
-                 {/* Pose Selector */}
-                 <div className="space-y-3">
-                   <label className="text-[10px] font-black uppercase tracking-widest opacity-60 block">Select Character Pose</label>
-                   <div className="grid grid-cols-3 gap-2">
-                     {['idle', 'heroic', 'stealth', 'victory', 'flying'].map((p) => (
-                       <button
-                         key={p}
-                         onClick={() => setActivePose(p)}
-                         className={`py-2 px-3 rounded-lg text-[10px] font-black uppercase transition-all border ${
-                           activePose === p 
-                            ? 'bg-white text-indigo-900 border-white scale-105' 
-                            : 'bg-white/5 text-white/60 border-white/10 hover:bg-white/10'
-                         }`}
-                       >
-                         {p}
-                       </button>
-                     ))}
-                   </div>
-                 </div>
-
-                 <div className="grid grid-cols-2 gap-4 pt-4 border-t border-white/10">
-                    <button onClick={handleTakeSnapshot} disabled={isTakingSnapshot} className="p-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold text-sm transition-colors border border-white/10">
-                       {isTakingSnapshot ? '📸 ...' : '📸 SNAPSHOT'}
-                    </button>
-                    <button className="p-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold text-sm transition-colors border border-white/10">⚙️ SETTINGS</button>
-                 </div>
-                 
-                 {snapshotResult && (
-                   <div className="mt-4 p-4 bg-indigo-500/20 border border-indigo-500/30 rounded-2xl animate-in slide-in-from-top-2">
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-black uppercase text-indigo-300">Latest Snapshot 🎞️</span>
-                        <button onClick={() => setSnapshotResult(null)} className="text-indigo-300 hover:text-white">✕</button>
-                      </div>
-                      <img src={snapshotResult.image_url} className="w-full h-32 object-cover rounded-xl shadow-lg border-2 border-indigo-400/50 mb-3" />
-                      <button onClick={() => setView('hub')} className="w-full py-2 bg-indigo-400 text-white rounded-lg text-xs font-black uppercase hover:bg-indigo-300 transition-colors">View in Design Library</button>
-                   </div>
-                 )}
-
-                 <div className="pt-6 border-t border-white/10">
-                   <label className="text-[10px] font-black uppercase tracking-widest mb-3 block opacity-60">AI Outfit Generator</label>
-                   <div className="flex gap-2">
-                     <input 
-                       value={outfitPrompt}
-                       onChange={(e) => setOutfitPrompt(e.target.value)}
-                       placeholder="e.g. A neon cyber suit..." 
-                       className="flex-1 bg-white/5 border border-white/10 p-3 rounded-xl outline-none focus:border-indigo-400 text-sm"
-                     />
-                     <button 
-                       onClick={handlePreviewOutfit}
-                       disabled={isGeneratingOutfit || !outfitPrompt}
-                       className="bg-indigo-500 hover:bg-indigo-400 px-4 rounded-xl font-black text-xs uppercase tracking-tighter disabled:opacity-50"
-                     >
-                       {isGeneratingOutfit ? '...' : 'GO ✨'}
-                     </button>
-                   </div>
-                 </div>
-               </div>
-             ) : (
-               <div className="animate-in fade-in zoom-in duration-300">
-                 <h4 className="text-xl font-black mb-4">New Outfit Preview! 👗</h4>
-                 <div className="aspect-square w-full bg-white/5 rounded-2xl overflow-hidden mb-6 border border-white/10">
-                    <img src={previewOutfit.image_url} alt="Outfit Preview" className="w-full h-full object-cover" />
-                 </div>
-                 <div className="flex gap-3">
-                   <button onClick={handleApproveOutfit} className="flex-1 py-4 bg-green-500 hover:bg-green-400 rounded-xl font-black text-sm">APPROVE ✅</button>
-                   <button onClick={() => setPreviewOutfit(null)} className="px-6 py-4 bg-white/10 hover:bg-white/20 rounded-xl font-black text-sm">REJECT ❌</button>
-                 </div>
-               </div>
-             )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="max-w-2xl animate-in slide-in-from-bottom-8 duration-500">
-      <h2 className="text-4xl font-black mb-4 text-purple-600">Design a Character 🐱</h2>
-      <p className="text-slate-500 mb-8">Create a persistent hero for your brand. Google Imagen 3 will follow your style rules.</p>
-      <div className="space-y-6">
-        <div className="space-y-2">
-          <label className="text-sm font-bold text-slate-400 uppercase tracking-wider">Which Brand?</label>
-          <select 
-            value={brandId}
-            onChange={(e) => setBrandId(e.target.value)}
-            className="w-full p-4 rounded-2xl bg-white border border-slate-200 focus:border-purple-500 outline-none transition-all text-lg font-medium"
-          >
-            <option value="">Select a Brand...</option>
-            <option value="1">Space Cats (Sci-Fi)</option>
-            <option value="2">Ninja Hamsters (Action)</option>
-          </select>
-        </div>
-        <div className="space-y-2">
-          <label className="text-sm font-bold text-slate-400 uppercase tracking-wider">Character Name</label>
-          <input 
-            type="text" 
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. Captain Whiskers" 
-            className="w-full p-4 rounded-2xl bg-white border border-slate-200 focus:border-purple-500 outline-none transition-all text-lg font-medium" 
-          />
-        </div>
-        <div className="space-y-2">
-          <label className="text-sm font-bold text-slate-400 uppercase tracking-wider">What do they look like?</label>
-          <textarea 
-            rows={4} 
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Describe their appearance, outfit, and special items." 
-            className="w-full p-4 rounded-2xl bg-white border border-slate-200 focus:border-purple-500 outline-none transition-all text-lg font-medium" 
-          />
-        </div>
-        <button 
-          onClick={handleCreate}
-          disabled={isCreating || !name || !description || !brandId}
-          className={`w-full py-6 rounded-2xl font-black text-xl shadow-lg transition-all hover:-translate-y-1 ${
-            isCreating ? 'bg-slate-300' : 'bg-purple-500 hover:bg-purple-600 text-white'
-          }`}
-        >
-          {isCreating ? 'SUMMONING CHARACTER...' : 'CREATE CHARACTER ✨'}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function StoryLabView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
-  const [bookTitle, setBookTitle] = useState('');
-  const [worldId, setWorldId] = useState('');
-  const [activeBook, setActiveBook] = useState<any>(null);
-  const [chapterPrompt, setChapterPrompt] = useState('');
-  const [isGenerating, setIsGenerating] = useState(false);
-
-  const handleCreateBook = async () => {
-    const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/books/create`, {
+  // Analyze POD cost whenever template or areas change
+  useEffect(() => {
+    if (!selectedTemplateId) return;
+    fetch(`${API_URL}/marketplaces/analyze-cost`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: bookTitle, world_id: parseInt(worldId), user_id: currentUser.id, org_id: currentUser.org_id }),
-    });
-    const data = await response.json();
-    setActiveBook(data);
+      body: JSON.stringify({ template_id: selectedTemplateId, selected_areas: selectedAreas }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setCostAnalysis(data);
+      })
+      .catch(() => {});
+  }, [selectedTemplateId, selectedAreas]);
+
+  const handleToggleTheme = () => {
+    const next: ThemeMode = theme === 'light' ? 'dark' : 'light';
+    setTheme(next);
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('droplab-theme', next);
+    }
+    if (currentUser) {
+      fetch(`${API_URL}/user/${currentUser.id}/config`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ui_settings: { theme: next } }),
+      }).catch(() => {});
+    }
   };
 
-  const handleGenerateChapter = async () => {
+  // Helper: active draft & displayed image
+  const activeDraft = useMemo(
+    () => drafts.find((d) => d.id === activeDraftId) || null,
+    [drafts, activeDraftId]
+  );
+
+  const displayedImageUrl = useMemo(() => {
+    if (mode === 'story') {
+      const pg = storyPages[activePageIndex];
+      return pg?.draftDataUrl || pg?.illustration_url || null;
+    }
+    return activeDraft?.dataUrl || selectedNode?.image_url || null;
+  }, [mode, storyPages, activePageIndex, activeDraft, selectedNode]);
+
+  // Reset canvas to a clean unsaved draft
+  const handleNewCreation = useCallback((targetMode?: StudioMode) => {
+    if (targetMode) setMode(targetMode);
+    setSelectedNode(null);
+    setTitle('');
+    setDescription('');
+    setParentLinkId('');
+    setLoreSummary('');
+    setPose('idle');
+    setDrafts([]);
+    setActiveDraftId(null);
+    setRefineInput('');
+    setGenerationError(null);
+    setStoryPages([{ ...DEFAULT_STORY_PAGE }]);
+    setActivePageIndex(0);
+  }, []);
+
+  const handleSelectMode = (nextMode: StudioMode) => {
+    if (nextMode === mode) return;
+    handleNewCreation(nextMode);
+  };
+
+  // Load any saved tree node straight into the workspace canvas
+  const handleSelectTreeNode = (node: TreeNodeData) => {
+    if (node.id === 'standalone_root') return;
+    setSelectedNode(node);
+    setDrafts([]);
+    setActiveDraftId(null);
+    setRefineInput('');
+    setGenerationError(null);
+
+    if (node.type === 'character') {
+      setMode('character');
+      setTitle(node.name);
+      setDescription(node.description || '');
+      setParentLinkId(node.brand_id ? String(node.brand_id) : '');
+      setPose('idle');
+    } else if (node.type === 'design') {
+      setMode('merch');
+      setTitle(node.name);
+      setDescription(node.description || '');
+      const meta = node.ai_metadata || {};
+      if (meta.productType) setProductType(meta.productType);
+      if (meta.productColor) setProductColor(meta.productColor);
+      if (meta.artworkScale) setArtworkScale(meta.artworkScale);
+    } else if (node.type === 'book') {
+      setMode('story');
+      setTitle(node.name);
+      setDescription('');
+      setParentLinkId(node.world_id ? `world_${node.world_id}` : '');
+      const existing = node.content?.chapters || [];
+      setStoryPages(
+        existing.length > 0
+          ? existing.map((c: any, idx: number) => ({
+              title: c.title || `Page ${idx + 1}`,
+              text: c.text || '',
+              illustration_url: c.illustration_url || null,
+            }))
+          : [{ ...DEFAULT_STORY_PAGE }]
+      );
+      setActivePageIndex(0);
+    } else if (node.type === 'brand') {
+      setMode('brand');
+      setTitle(node.name);
+      setDescription(node.description || '');
+      setParentLinkId(node.world_id ? `world_${node.world_id}` : '');
+    } else if (node.type === 'world') {
+      setMode('world');
+      setTitle(node.name);
+      setDescription(node.description || '');
+      setLoreSummary(node.lore_summary || '');
+    }
+  };
+
+  // Build context-aware prompt for ephemeral draft generation
+  const buildDraftPrompt = () => {
+    if (mode === 'character') {
+      return `Character design for ${title || 'a unique hero'}. ${description}. Full-body centered character illustration on a clean complementary backdrop.`;
+    }
+    if (mode === 'merch') {
+      return `Print-on-demand merchandise graphic titled '${title || 'Custom Merch'}'. Design concept: ${description}. Clean high-contrast artwork ideal for t-shirts, mugs, and die-cut stickers.`;
+    }
+    if (mode === 'story') {
+      const pg = storyPages[activePageIndex];
+      const pageContext = pg?.text ? `Scene text: ${pg.text.slice(0, 450)}.` : '';
+      return `Storybook page illustration for '${title || 'My Storybook'}' - ${pg?.title || 'Page'}. ${description}. ${pageContext}`;
+    }
+    if (mode === 'brand') {
+      return `Clean iconic brand logo and emblem for '${title || 'DropLab Brand'}'. Brand mission: ${description}. Centered badge design.`;
+    }
+    return `Wide epic concept art banner for the world '${title || 'New Universe'}'. World overview: ${description}.`;
+  };
+
+  // Call POST /ai/draft-image (ephemeral — zero DB/storage writes!)
+  const runDraftGeneration = async (options: { refine: boolean; instructionOverride?: string }) => {
+    if (!currentUser) return;
+    const instruction = options.instructionOverride ?? refineInput.trim();
+    if (options.refine && !instruction) return;
+
+    const basePrompt = buildDraftPrompt();
+    const contextMap: Record<StudioMode, string> = {
+      character: 'character',
+      merch: 'design',
+      story: 'book_illustration',
+      brand: 'logo',
+      world: 'world',
+      radar: 'design',
+    };
+
     setIsGenerating(true);
+    setGenerationError(null);
+    setLoadingMessage(
+      options.refine ? `Refining artwork: "${instruction}"...` : 'Generating fresh draft with Gemini...'
+    );
+
     try {
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/books/${activeBook.id}/generate-chapter`, {
+      const payload: Record<string, any> = {
+        prompt: basePrompt,
+        context_type: contextMap[mode],
+        user_id: currentUser.id,
+        org_id: currentUser.org_id,
+      };
+
+      if (mode === 'character' && parentLinkId) {
+        const parsed = parseInt(parentLinkId, 10);
+        if (!Number.isNaN(parsed)) payload.brand_id = parsed;
+      }
+
+      if (options.refine) {
+        payload.edit_instruction = instruction;
+        if (mode === 'story') {
+          const pg = storyPages[activePageIndex];
+          if (pg?.draftBase64) {
+            payload.reference_image_base64 = pg.draftBase64;
+            payload.reference_image_mime_type = pg.draftMimeType || 'image/jpeg';
+          } else if (pg?.illustration_url) {
+            payload.reference_image_url = pg.illustration_url;
+          }
+        } else if (activeDraft) {
+          payload.reference_image_base64 = activeDraft.base64;
+          payload.reference_image_mime_type = activeDraft.mimeType;
+        } else if (selectedNode?.image_url) {
+          payload.reference_image_url = selectedNode.image_url;
+        }
+      }
+
+      const resp = await fetch(`${API_URL}/ai/draft-image`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ book_id: activeBook.id, prompt: chapterPrompt, user_id: currentUser.id, org_id: currentUser.org_id }),
+        body: JSON.stringify(payload),
       });
-      const data = await response.json();
-      setActiveBook({ ...activeBook, content: { chapters: [...activeBook.content.chapters, data] } });
-      setChapterPrompt('');
-    } catch (err) {
-      console.error(err);
+      const data = await resp.json();
+
+      if (!resp.ok || data.error || !data.draft_data_url) {
+        setGenerationError(data.error || data.detail || 'Could not generate draft image.');
+        return;
+      }
+
+      if (mode === 'story') {
+        setStoryPages((prev) =>
+          prev.map((pg, idx) =>
+            idx === activePageIndex
+              ? {
+                  ...pg,
+                  draftDataUrl: data.draft_data_url,
+                  draftBase64: data.image_base64,
+                  draftMimeType: data.mime_type || 'image/jpeg',
+                }
+              : pg
+          )
+        );
+      } else {
+        const variant: DraftVariant = {
+          id: `draft_${Date.now()}`,
+          dataUrl: data.draft_data_url,
+          base64: data.image_base64,
+          mimeType: data.mime_type || 'image/jpeg',
+          prompt: basePrompt,
+          instruction: options.refine ? instruction : undefined,
+          createdAt: Date.now(),
+        };
+        setDrafts((prev) => [...prev, variant]);
+        setActiveDraftId(variant.id);
+      }
+
+      if (options.refine && !options.instructionOverride) {
+        setRefineInput('');
+      }
+    } catch (e: any) {
+      console.error(e);
+      setGenerationError(e?.message || 'Network error contacting backend.');
     } finally {
       setIsGenerating(false);
     }
   };
 
-  const handleIllustrate = async (chapterIdx: number) => {
-    const prompt = window.prompt("What should the illustration look like? (e.g. 'Captain Whiskers finding the map')");
-    if (!prompt) return;
-
+  // Draft Story Prose via Claude (ephemeral)
+  const handleDraftStoryProse = async () => {
+    if (!currentUser) return;
+    setIsDraftingProse(true);
     try {
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/books/${activeBook.id}/illustrate`, {
+      const worldIdNum =
+        parentLinkId && parentLinkId.startsWith('world_')
+          ? parseInt(parentLinkId.replace('world_', ''), 10)
+          : null;
+      const pg = storyPages[activePageIndex];
+      const resp = await fetch(`${API_URL}/books/draft-chapter`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ book_id: activeBook.id, chapter_index: chapterIdx, prompt, user_id: currentUser.id, org_id: currentUser.org_id }),
+        body: JSON.stringify({
+          book_title: title || 'Untitled Storybook',
+          prompt: description || pg?.title || 'Write the opening scene of a fun adventure.',
+          world_id: worldIdNum,
+          user_id: currentUser.id,
+          org_id: currentUser.org_id,
+        }),
       });
-      const data = await response.json();
-      
-      const newChapters = [...activeBook.content.chapters];
-      newChapters[chapterIdx].illustration_url = data.image_url;
-      setActiveBook({ ...activeBook, content: { chapters: newChapters } });
-    } catch (err) {
-      console.error(err);
+      const data = await resp.json();
+      if (data.text) {
+        setStoryPages((prev) =>
+          prev.map((p, idx) => (idx === activePageIndex ? { ...p, text: data.text } : p))
+        );
+      } else if (data.error) {
+        setGenerationError(data.error);
+      }
+    } catch (e: any) {
+      setGenerationError(e?.message || 'Could not draft story text.');
+    } finally {
+      setIsDraftingProse(false);
     }
   };
 
-  if (activeBook) {
+  // Draft World Lore via Gemini (ephemeral)
+  const handleDraftWorldLore = async () => {
+    if (!currentUser || !title.trim()) return;
+    setIsDraftingLore(true);
+    try {
+      const resp = await fetch(`${API_URL}/worlds/draft-lore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: title,
+          description: description || `A vibrant world called ${title}`,
+          org_id: currentUser.org_id,
+          user_id: currentUser.id,
+        }),
+      });
+      const data = await resp.json();
+      if (data.lore) setLoreSummary(data.lore);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setIsDraftingLore(false);
+    }
+  };
+
+  // APPROVE & SAVE (only commits to Supabase Storage + PostgreSQL here!)
+  const handleApproveSave = async () => {
+    if (!currentUser) return;
+    setIsSaving(true);
+    setGenerationError(null);
+
+    try {
+      if (mode === 'character') {
+        if (selectedNode?.type === 'character') {
+          const charId = parseInt(selectedNode.id.replace('char_', ''), 10);
+          const resp = await fetch(`${API_URL}/characters/${charId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: title,
+              description,
+              user_id: currentUser.id,
+              ...(activeDraft
+                ? {
+                    approved_image_base64: activeDraft.base64,
+                    approved_image_mime_type: activeDraft.mimeType,
+                  }
+                : {}),
+            }),
+          });
+          if (resp.ok) {
+            const updated = await resp.json();
+            setSelectedNode({
+              ...selectedNode,
+              name: updated.name,
+              description: updated.description,
+              image_url: updated.image_url,
+            });
+            setDrafts([]);
+            setActiveDraftId(null);
+            await refreshWorkspaceData();
+            showToast(`Saved updates to ${updated.name}!`);
+          }
+        } else {
+          const parsedBrandId = parentLinkId ? parseInt(parentLinkId, 10) : null;
+          const resp = await fetch(`${API_URL}/characters/create`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              brand_id: parsedBrandId && !Number.isNaN(parsedBrandId) ? parsedBrandId : null,
+              name: title.trim() || 'Untitled Hero',
+              description: description.trim() || title.trim(),
+              user_id: currentUser.id,
+              org_id: currentUser.org_id,
+              approved_image_base64: activeDraft?.base64 || null,
+              approved_image_mime_type: activeDraft?.mimeType || 'image/jpeg',
+            }),
+          });
+          if (resp.ok) {
+            const saved = await resp.json();
+            setSelectedNode({
+              id: `char_${saved.id}`,
+              type: 'character',
+              name: saved.name,
+              description: saved.description,
+              image_url: saved.image_url,
+              brand_id: saved.brand_id,
+            });
+            setDrafts([]);
+            setActiveDraftId(null);
+            await refreshWorkspaceData();
+            showToast(`${saved.name} saved to your Universe Tree!`);
+          }
+        }
+      } else if (mode === 'merch') {
+        const productMeta = {
+          productType,
+          productColor,
+          artworkScale,
+          selectedTemplateId,
+          selectedAreas,
+        };
+        if (selectedNode?.type === 'design') {
+          const designId = parseInt(selectedNode.id.replace('design_', ''), 10);
+          const resp = await fetch(`${API_URL}/designs/${designId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title,
+              prompt: description,
+              product_metadata: productMeta,
+              user_id: currentUser.id,
+              ...(activeDraft
+                ? {
+                    approved_image_base64: activeDraft.base64,
+                    approved_image_mime_type: activeDraft.mimeType,
+                  }
+                : {}),
+            }),
+          });
+          if (resp.ok) {
+            const updated = await resp.json();
+            setSelectedNode({
+              ...selectedNode,
+              name: updated.title,
+              description: updated.prompt,
+              image_url: updated.image_url,
+              ai_metadata: updated.ai_metadata,
+            });
+            setDrafts([]);
+            setActiveDraftId(null);
+            await refreshWorkspaceData();
+            showToast(`Updated merch design "${updated.title}"!`);
+          }
+        } else {
+          const resp = await fetch(`${API_URL}/designs/save`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: title.trim() || `Merch: ${description.slice(0, 24)}`,
+              prompt: description.trim() || title.trim(),
+              user_id: currentUser.id,
+              org_id: currentUser.org_id,
+              approved_image_base64: activeDraft?.base64 || null,
+              approved_image_mime_type: activeDraft?.mimeType || 'image/jpeg',
+              product_metadata: productMeta,
+            }),
+          });
+          if (resp.ok) {
+            const saved = await resp.json();
+            setSelectedNode({
+              id: `design_${saved.id}`,
+              type: 'design',
+              name: saved.title,
+              description: saved.prompt,
+              image_url: saved.image_url,
+              ai_metadata: saved.ai_metadata,
+            });
+            setDrafts([]);
+            setActiveDraftId(null);
+            await refreshWorkspaceData();
+            showToast(`Merch design saved to your Universe Tree!`);
+          }
+        }
+      } else if (mode === 'brand') {
+        const worldIdNum =
+          parentLinkId && parentLinkId.startsWith('world_')
+            ? parseInt(parentLinkId.replace('world_', ''), 10)
+            : null;
+        if (selectedNode?.type === 'brand') {
+          const brandId = parseInt(selectedNode.id.replace('brand_', ''), 10);
+          const resp = await fetch(`${API_URL}/brands/${brandId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: title,
+              description,
+              user_id: currentUser.id,
+              ...(activeDraft
+                ? {
+                    approved_image_base64: activeDraft.base64,
+                    approved_image_mime_type: activeDraft.mimeType,
+                  }
+                : {}),
+            }),
+          });
+          if (resp.ok) {
+            const updated = await resp.json();
+            setSelectedNode({
+              ...selectedNode,
+              name: updated.name,
+              description: updated.description,
+              image_url: updated.ai_metadata?.image_url || selectedNode.image_url,
+            });
+            setDrafts([]);
+            setActiveDraftId(null);
+            await refreshWorkspaceData();
+            showToast(`Updated brand "${updated.name}"!`);
+          }
+        } else {
+          const resp = await fetch(`${API_URL}/brands/create`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: title.trim() || 'New Brand',
+              description: description.trim() || title.trim(),
+              world_id: worldIdNum,
+              org_id: currentUser.org_id,
+              user_id: currentUser.id,
+              approved_image_base64: activeDraft?.base64 || null,
+              approved_image_mime_type: activeDraft?.mimeType || 'image/jpeg',
+            }),
+          });
+          if (resp.ok) {
+            const saved = await resp.json();
+            setSelectedNode({
+              id: `brand_${saved.id}`,
+              type: 'brand',
+              name: saved.name,
+              description: saved.description,
+              image_url: saved.ai_metadata?.image_url || null,
+              world_id: saved.world_id,
+            });
+            setDrafts([]);
+            setActiveDraftId(null);
+            await refreshWorkspaceData();
+            showToast(`Brand "${saved.name}" saved!`);
+          }
+        }
+      } else if (mode === 'world') {
+        if (selectedNode?.type === 'world') {
+          const worldId = parseInt(selectedNode.id.replace('world_', ''), 10);
+          const resp = await fetch(`${API_URL}/worlds/${worldId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: title,
+              description,
+              lore_summary: loreSummary,
+              user_id: currentUser.id,
+              ...(activeDraft
+                ? {
+                    approved_image_base64: activeDraft.base64,
+                    approved_image_mime_type: activeDraft.mimeType,
+                  }
+                : {}),
+            }),
+          });
+          if (resp.ok) {
+            const updated = await resp.json();
+            setSelectedNode({
+              ...selectedNode,
+              name: updated.name,
+              description: updated.description,
+              lore_summary: updated.ai_metadata?.lore_summary,
+              image_url: updated.ai_metadata?.image_url || selectedNode.image_url,
+            });
+            setDrafts([]);
+            setActiveDraftId(null);
+            await refreshWorkspaceData();
+            showToast(`Updated world "${updated.name}"!`);
+          }
+        } else {
+          const resp = await fetch(`${API_URL}/worlds/forge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: title.trim() || 'New World',
+              description: description.trim() || title.trim(),
+              lore_summary: loreSummary.trim() || null,
+              org_id: currentUser.org_id,
+              user_id: currentUser.id,
+              approved_image_base64: activeDraft?.base64 || null,
+              approved_image_mime_type: activeDraft?.mimeType || 'image/jpeg',
+            }),
+          });
+          if (resp.ok) {
+            const saved = await resp.json();
+            setSelectedNode({
+              id: `world_${saved.id}`,
+              type: 'world',
+              name: saved.name,
+              description: saved.description || description,
+              lore_summary: saved.lore,
+              image_url: saved.image_url || null,
+            });
+            if (saved.lore) setLoreSummary(saved.lore);
+            setDrafts([]);
+            setActiveDraftId(null);
+            await refreshWorkspaceData();
+            showToast(`World "${saved.name}" forged & saved!`);
+          }
+        }
+      } else if (mode === 'story') {
+        const bookId = selectedNode?.type === 'book' ? parseInt(selectedNode.id.replace('book_', ''), 10) : null;
+        const worldIdNum =
+          parentLinkId && parentLinkId.startsWith('world_')
+            ? parseInt(parentLinkId.replace('world_', ''), 10)
+            : null;
+        const resp = await fetch(`${API_URL}/books/save`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            book_id: bookId,
+            world_id: worldIdNum,
+            title: title.trim() || 'Untitled Storybook',
+            chapters: storyPages.map((p) => ({
+              title: p.title,
+              text: p.text,
+              illustration_url: p.illustration_url,
+              approved_image_base64: p.draftBase64 || null,
+              approved_image_mime_type: p.draftMimeType || 'image/jpeg',
+            })),
+            user_id: currentUser.id,
+            org_id: currentUser.org_id,
+          }),
+        });
+        if (resp.ok) {
+          const saved = await resp.json();
+          const persistedChapters = saved.content?.chapters || [];
+          setStoryPages(
+            persistedChapters.length > 0
+              ? persistedChapters.map((c: any, idx: number) => ({
+                  title: c.title || `Page ${idx + 1}`,
+                  text: c.text || '',
+                  illustration_url: c.illustration_url || null,
+                }))
+              : [{ ...DEFAULT_STORY_PAGE }]
+          );
+          setSelectedNode({
+            id: `book_${saved.id}`,
+            type: 'book',
+            name: saved.title,
+            world_id: saved.world_id,
+            content: saved.content,
+          });
+          await refreshWorkspaceData();
+          showToast(`Book "${saved.title}" saved to your Universe Tree!`);
+        }
+      }
+    } catch (e: any) {
+      console.error(e);
+      setGenerationError(e?.message || 'Could not save right now.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Discard draft or revert unsaved edits on a saved entity
+  const handleDiscard = () => {
+    if (selectedNode) {
+      handleSelectTreeNode(selectedNode);
+      showToast('Reverted unsaved changes.');
+    } else {
+      handleNewCreation(mode);
+      showToast('Draft discarded — nothing was saved.');
+    }
+  };
+
+  // Delete saved entity from tree
+  const handleDeleteSaved = async () => {
+    if (!selectedNode) return;
+    if (!window.confirm(`Delete "${selectedNode.name}" from your Universe Tree?`)) return;
+
+    const endpointMap: Record<string, string> = {
+      character: 'characters',
+      design: 'designs',
+      brand: 'brands',
+      world: 'worlds',
+      book: 'books',
+    };
+    const [_, rawId] = selectedNode.id.split('_');
+    const plural = endpointMap[selectedNode.type];
+    if (!plural || !rawId) return;
+
+    try {
+      const resp = await fetch(`${API_URL}/${plural}/${rawId}`, { method: 'DELETE' });
+      if (resp.ok) {
+        await refreshWorkspaceData();
+        handleNewCreation(mode);
+        showToast(`Deleted "${selectedNode.name}".`);
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleRemoveDraft = (id: string) => {
+    setDrafts((prev) => {
+      const next = prev.filter((d) => d.id !== id);
+      if (activeDraftId === id) {
+        setActiveDraftId(next.length > 0 ? next[next.length - 1].id : null);
+      }
+      return next;
+    });
+  };
+
+  // Options for parent linking (always optional — standalone supported everywhere!)
+  const worldOptions = useMemo(
+    () =>
+      tree
+        .filter((n) => n.type === 'world' && n.id !== 'standalone_root')
+        .map((w) => ({ id: w.id, label: `🌎 ${w.name}` })),
+    [tree]
+  );
+
+  const brandOptions = useMemo(
+    () =>
+      brands
+        .filter((b) => b.name !== 'Standalone Heroes')
+        .map((b) => ({ id: String(b.id), label: `✨ ${b.name}` })),
+    [brands]
+  );
+
+  // Determine whether Approve & Save is ready
+  const canApproveSave = useMemo(() => {
+    if (mode === 'character') return Boolean(title.trim() && (activeDraft || selectedNode?.image_url));
+    if (mode === 'merch') return Boolean((title.trim() || description.trim()) && (activeDraft || selectedNode?.image_url));
+    if (mode === 'story') return Boolean(title.trim());
+    if (mode === 'brand' || mode === 'world') return Boolean(title.trim());
+    return false;
+  }, [mode, title, description, activeDraft, selectedNode]);
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (!selectedNode) return Boolean(title || description || drafts.length > 0);
+    if (drafts.length > 0) return true;
+    if (mode === 'story') return storyPages.some((p) => Boolean(p.draftBase64));
+    return title !== selectedNode.name || description !== (selectedNode.description || '');
+  }, [selectedNode, title, description, drafts, mode, storyPages]);
+
+  const breadcrumb = useMemo(() => {
+    const modeLabel = MODE_META[mode].label;
+    if (selectedNode) return `${modeLabel} Studio / ${selectedNode.name}`;
+    return `${modeLabel} Studio / ${title.trim() || `New ${modeLabel}`}`;
+  }, [mode, selectedNode, title]);
+
+  if (isLoadingAuth || !currentUser) {
     return (
-      <div className="animate-in fade-in duration-500 grid grid-cols-1 lg:grid-cols-3 gap-8">
-        <div className="lg:col-span-2 space-y-8">
-          <header className="flex justify-between items-center bg-white p-8 rounded-3xl border border-slate-100 shadow-sm">
-            <h2 className="text-3xl font-black text-indigo-600">{activeBook.title}</h2>
-            <button onClick={() => setActiveBook(null)} className="text-slate-400 font-bold hover:text-slate-600 uppercase text-xs tracking-widest">Close Book</button>
-          </header>
-
-          <div className="space-y-8">
-            {activeBook.content.chapters.map((ch: any, idx: number) => (
-              <div key={idx} className="bg-white p-10 rounded-[2.5rem] border border-slate-100 shadow-xl prose lg:prose-xl max-w-none">
-                <div className="flex justify-between items-start mb-6">
-                  <h3 className="text-slate-900 font-black m-0">{ch.title}</h3>
-                  {!ch.illustration_url && (
-                    <button 
-                      onClick={() => handleIllustrate(idx)}
-                      className="px-4 py-2 bg-indigo-50 text-indigo-600 rounded-xl text-xs font-black uppercase tracking-widest hover:bg-indigo-100 transition-colors"
-                    >
-                      🎨 Add Art
-                    </button>
-                  )}
-                </div>
-                
-                {ch.illustration_url && (
-                  <div className="mb-8 aspect-video rounded-3xl overflow-hidden border-4 border-indigo-50 shadow-inner bg-slate-50">
-                    <img src={ch.illustration_url} alt="Illustration" className="w-full h-full object-cover" />
-                  </div>
-                )}
-                
-                <div className="text-slate-700 leading-relaxed whitespace-pre-wrap">{ch.text}</div>
-              </div>
-            ))}
-            {isGenerating && (
-              <div className="p-10 bg-indigo-50 border-4 border-dashed border-indigo-200 rounded-[2.5rem] text-center italic text-indigo-400 font-medium">
-                Claude is writing the next chapter... ✍️
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="space-y-6">
-          <div className="bg-slate-900 text-white p-8 rounded-[2rem] shadow-2xl sticky top-8">
-            <h3 className="text-sm font-bold text-slate-500 uppercase tracking-widest mb-6">Write Next Chapter</h3>
-            <textarea 
-              value={chapterPrompt}
-              onChange={(e) => setChapterPrompt(e.target.value)}
-              placeholder="What happens next? 'The cat finds a secret map...'"
-              className="w-full bg-slate-800 border border-slate-700 p-4 rounded-2xl text-white outline-none focus:border-indigo-500 mb-4 h-40"
-            />
-            <button 
-              onClick={handleGenerateChapter}
-              disabled={isGenerating || !chapterPrompt}
-              className="w-full py-4 bg-indigo-500 hover:bg-indigo-600 rounded-xl font-bold transition-all shadow-lg shadow-indigo-500/20"
-            >
-              GENERATE CHAPTER ✨
-            </button>
-          </div>
+      <div className="min-h-screen bg-[#f3f6fd] flex items-center justify-center">
+        <div className="text-xl font-black text-indigo-400 animate-pulse uppercase tracking-[0.2em]">
+          Opening DropLab Studio...
         </div>
       </div>
     );
   }
 
-  return (
-    <div className="max-w-2xl animate-in slide-in-from-bottom-8 duration-500">
-      <h2 className="text-4xl font-black mb-4 text-indigo-600">The Story Lab 📖</h2>
-      <p className="text-slate-500 mb-8">Write books, comics, or brand bibles. Claude handles the creative prose while keeping your world lore consistent.</p>
-      <div className="space-y-6">
-        <div className="space-y-2">
-          <label className="text-sm font-bold text-slate-400 uppercase tracking-wider">Book Title</label>
-          <input value={bookTitle} onChange={(e) => setBookTitle(e.target.value)} type="text" placeholder="e.g. The First Flight" className="w-full p-4 rounded-2xl bg-white border border-slate-200 focus:border-indigo-500 outline-none transition-all text-lg font-medium" />
-        </div>
-        <div className="space-y-2">
-          <label className="text-sm font-bold text-slate-400 uppercase tracking-wider">In which World?</label>
-          <select value={worldId} onChange={(e) => setWorldId(e.target.value)} className="w-full p-4 rounded-2xl bg-white border border-slate-200 focus:border-indigo-500 outline-none transition-all text-lg font-medium">
-            <option value="">Select a World...</option>
-            <option value="1">Cosmic Chronicles</option>
-          </select>
-        </div>
-        <button onClick={handleCreateBook} disabled={!bookTitle || !worldId} className="w-full py-6 bg-indigo-500 text-white rounded-2xl font-black text-xl shadow-lg hover:bg-indigo-600 transition-all">OPEN WRITING STUDIO ✨</button>
-      </div>
-    </div>
-  );
-}
-
-function QuickDesignView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
-  const [availableTemplates, setAvailableTemplates] = useState<any[]>([]);
-  const [selectedTemplateId, setSelectedTemplateId] = useState('');
-  const [selectedAreas, setSelectedAreas] = useState<string[]>(['front']);
-  const [costAnalysis, setCostAnalysis] = useState<any>(null);
-  const [designIdea, setDesignIdea] = useState('');
-  const [isLoading, setIsLoading] = useState(true);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.location.search.includes('prompt=')) {
-      const params = new URLSearchParams(window.location.search);
-      const initialPrompt = params.get('prompt');
-      if (initialPrompt) setDesignIdea(initialPrompt);
+  // Render active canvas by mode
+  const renderCanvas = () => {
+    if (mode === 'character') {
+      const savedCharId =
+        selectedNode?.type === 'character' ? parseInt(selectedNode.id.replace('char_', ''), 10) : null;
+      return (
+        <CharacterCanvas
+          theme={theme}
+          imageUrl={displayedImageUrl}
+          characterName={title || selectedNode?.name || 'New Hero'}
+          pose={pose}
+          onPoseChange={setPose}
+          isDraft={!selectedNode || Boolean(activeDraft)}
+          isGenerating={isGenerating}
+          loadingMessage={loadingMessage}
+          savedCharacterId={savedCharId}
+          currentUser={currentUser}
+          onTreeRefresh={refreshWorkspaceData}
+        />
+      );
     }
-    fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/org/${currentUser.org_id}/available-templates`)
-      .then(res => res.json())
-      .then(data => {
-        setAvailableTemplates(Array.isArray(data) ? data : []);
-        if (Array.isArray(data) && data.length > 0) setSelectedTemplateId(data[0].id);
-        setIsLoading(false);
-      })
-      .catch(() => setIsLoading(false));
-  }, [currentUser]);
 
-  useEffect(() => {
-    if (!selectedTemplateId) return;
-    fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/marketplaces/analyze-cost`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ template_id: selectedTemplateId, selected_areas: selectedAreas })
-    })
-      .then(res => res.json())
-      .then(data => setCostAnalysis(data));
-  }, [selectedTemplateId, selectedAreas]);
+    if (mode === 'merch') {
+      return (
+        <MerchCanvas
+          theme={theme}
+          imageUrl={displayedImageUrl}
+          title={title}
+          isDraft={!selectedNode || Boolean(activeDraft)}
+          isGenerating={isGenerating}
+          productType={productType}
+          onProductTypeChange={setProductType}
+          productColor={productColor}
+          onProductColorChange={setProductColor}
+          artworkScale={artworkScale}
+          onArtworkScaleChange={setArtworkScale}
+          availableTemplates={availableTemplates}
+          selectedTemplateId={selectedTemplateId}
+          onSelectTemplateId={setSelectedTemplateId}
+          selectedAreas={selectedAreas}
+          onToggleArea={(area) =>
+            setSelectedAreas((prev) =>
+              prev.includes(area) ? prev.filter((a) => a !== area) : [...prev, area]
+            )
+          }
+          costAnalysis={costAnalysis}
+        />
+      );
+    }
 
-  const toggleArea = (area: string) => {
-    setSelectedAreas(prev => 
-      prev.includes(area) ? prev.filter(a => a !== area) : [...prev, area]
+    if (mode === 'story') {
+      const currentPage = storyPages[activePageIndex] || DEFAULT_STORY_PAGE;
+      return (
+        <StoryCanvas
+          bookTitle={title}
+          page={currentPage}
+          pageIndex={activePageIndex}
+          totalPages={storyPages.length}
+          onUpdatePage={(patch) =>
+            setStoryPages((prev) =>
+              prev.map((pg, idx) => (idx === activePageIndex ? { ...pg, ...patch } : pg))
+            )
+          }
+          isDraftingProse={isDraftingProse}
+          isGeneratingArt={isGenerating}
+          onDraftProse={handleDraftStoryProse}
+          onGeneratePageArt={() => runDraftGeneration({ refine: false })}
+        />
+      );
+    }
+
+    if (mode === 'brand' || mode === 'world') {
+      return (
+        <BrandWorldCanvas
+          kind={mode}
+          name={title}
+          description={description}
+          imageUrl={displayedImageUrl}
+          loreSummary={loreSummary}
+          onLoreChange={mode === 'world' ? setLoreSummary : undefined}
+          isDraft={!selectedNode || Boolean(activeDraft)}
+          isGeneratingArt={isGenerating}
+          isDraftingLore={isDraftingLore}
+          onDraftLore={mode === 'world' ? handleDraftWorldLore : undefined}
+        />
+      );
+    }
+
+    return (
+      <RadarCanvas
+        currentUser={currentUser}
+        onSendToMerch={(idea) => {
+          handleNewCreation('merch');
+          setTitle('Trending Drop');
+          setDescription(idea);
+          showToast('Loaded niche idea into Merch Canvas!');
+        }}
+      />
     );
   };
 
-  if (isLoading) return <div className="text-center py-20 font-black animate-pulse">Checking connected vendors... 🚚</div>;
+  // Render Right AI Co-Pilot Panel (hidden on Radar mode)
+  const renderRightPanel = () => {
+    if (mode === 'radar') return undefined;
 
-  const currentTemplate = availableTemplates.find(t => t.id === selectedTemplateId);
-
-  return (
-    <div className="max-w-6xl mx-auto animate-in slide-in-from-bottom-8 duration-500 grid grid-cols-1 lg:grid-cols-2 gap-12">
-      <div>
-        <h2 className="text-4xl font-black mb-4 text-amber-600">Smart Designer ⚡</h2>
-        <p className="text-slate-500 mb-8">DropLab only shows you products your current vendors can fulfill.</p>
-        
-        <div className="space-y-8">
-          <div className="space-y-2">
-            <label className="text-xs font-black uppercase tracking-widest text-slate-400">Design Idea</label>
-            <input 
-              type="text" 
-              value={designIdea}
-              onChange={(e) => setDesignIdea(e.target.value)}
-              placeholder="Describe the design..." 
-              className="w-full p-6 rounded-3xl bg-white border border-slate-200 focus:border-amber-500 outline-none transition-all text-lg font-medium" 
-            />
-          </div>
-
-          <div className="space-y-3">
-            <label className="text-xs font-black uppercase tracking-widest text-slate-400">1. Select Fulfillable Product</label>
-            <div className="grid grid-cols-1 gap-3">
-              {availableTemplates.map(t => (
-                <button 
-                  key={t.id}
-                  onClick={() => setSelectedTemplateId(t.id)}
-                  className={`p-4 rounded-2xl border-2 text-left transition-all flex items-center justify-between ${
-                    selectedTemplateId === t.id ? 'border-amber-500 bg-amber-50' : 'border-slate-100 bg-white'
-                  }`}
-                >
-                  <div>
-                    <div className="font-black text-slate-900">{t.name}</div>
-                    <div className="text-[10px] font-bold text-slate-400 uppercase">Vendors: {t.vendors.join(', ')}</div>
-                  </div>
-                  <div className="font-black text-amber-600">${t.base_cost}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {currentTemplate && (
-            <div className="space-y-4">
-              <label className="text-xs font-black uppercase tracking-widest text-slate-400">2. Placement Zones</label>
-              <div className="flex flex-wrap gap-2">
-                {currentTemplate.areas.map((area: string) => (
-                  <button
-                    key={area}
-                    onClick={() => toggleArea(area)}
-                    className={`px-6 py-3 rounded-full font-black text-xs uppercase tracking-widest border-2 transition-all ${
-                      selectedAreas.includes(area) 
-                        ? 'bg-slate-900 text-white border-slate-900' 
-                        : 'bg-white text-slate-400 border-slate-100 hover:border-slate-300'
-                    }`}
-                  >
-                    {area} {currentTemplate.premium_areas[area] ? `(x${currentTemplate.premium_areas[area]})` : ''}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="space-y-2 pt-4">
-            <label className="text-xs font-black uppercase tracking-widest text-slate-400">3. Creative Idea</label>
-            <input type="text" placeholder="Describe the design..." className="w-full p-6 rounded-3xl bg-white border border-slate-200 focus:border-amber-500 outline-none transition-all text-lg font-medium" />
-          </div>
-
-          <button className="w-full py-6 bg-amber-500 text-white rounded-3xl font-black text-xl shadow-lg hover:bg-amber-600 transition-all hover:-translate-y-1">
-            GENERATE VENDOR-READY MOCKUP 🎨
-          </button>
-        </div>
-      </div>
-
-      <div className="lg:sticky lg:top-12 h-fit">
-        <div className="bg-slate-900 rounded-[3rem] p-10 text-white shadow-2xl border-4 border-slate-800">
-          <h3 className="text-xs font-black uppercase tracking-[0.2em] text-slate-500 mb-8">The Business Eye 👁️</h3>
-          
-          <div className="space-y-6">
-            <div className="flex justify-between items-baseline border-b border-white/5 pb-6">
-              <span className="text-slate-400 font-bold uppercase text-[10px]">Estimated Production Cost</span>
-              <span className="text-5xl font-black">${costAnalysis?.final_base_cost || '0.00'}</span>
-            </div>
-
-            <div className="space-y-3">
-              {costAnalysis?.premium_notes.map((note: string, i: number) => (
-                <div key={i} className="bg-amber-500/10 border border-amber-500/20 p-3 rounded-xl flex items-center gap-3">
-                  <span className="text-amber-500">⚠️</span>
-                  <p className="text-[10px] font-black uppercase text-amber-200">{note}</p>
-                </div>
-              ))}
-              <div className="bg-blue-500/10 border border-blue-500/20 p-3 rounded-xl flex items-center gap-3">
-                <span className="text-blue-500">ℹ️</span>
-                <p className="text-[10px] font-black uppercase text-blue-200">Optimized for: {currentTemplate?.vendors.join(' & ')}</p>
-              </div>
-            </div>
-
-            <div className="pt-6">
-               <div className="flex justify-between mb-2">
-                 <span className="text-[10px] font-black uppercase text-slate-500">Marketplace Target</span>
-                 <span className="text-[10px] font-black uppercase text-white">Etsy</span>
-               </div>
-               <div className="h-2 w-full bg-white/5 rounded-full overflow-hidden">
-                 <div className="h-full bg-green-500 w-[65%]" />
-               </div>
-               <div className="flex justify-between mt-2">
-                 <span className="text-[9px] font-bold text-slate-500 italic">Net Profit Potential: ~$8.50 per unit</span>
-               </div>
-            </div>
-          </div>
-        </div>
-        
-        <div className="mt-8 p-6 bg-amber-50 border border-amber-100 rounded-3xl">
-          <h4 className="font-black text-amber-900 text-xs uppercase mb-2">💡 DropLab Tip</h4>
-          <p className="text-xs text-amber-700 leading-relaxed">
-            Putting your character on the <strong>neck</strong> or <strong>sleeves</strong> requires special printers. 
-            DropLab automatically switched your backend to <strong>Printify</strong> to support this design.
-          </p>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function PersonalizedRadarView({ setView, currentUser }: { setView: (v: string) => void, currentUser: any }) {
-  const [trends, setTrends] = useState<any[]>([]);
-  const [query, setQuery] = useState('');
-  const [isSearching, setIsSearching] = useState(false);
-  const [isDailyLoading, setIsDailyLoading] = useState(true);
-
-  const fetchDaily = async () => {
-    setIsDailyLoading(true);
-    try {
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/radar/daily?user_id=${currentUser.id}`, { method: 'POST' });
-      const data = await response.json();
-      // Expecting AI to return a string of JSON we need to parse
-      try {
-        const parsed = typeof data === 'string' ? JSON.parse(data.replace(/```json\n?|\n?```/g, '')) : data;
-        setTrends(parsed.niches || parsed);
-      } catch (e) {
-        console.error("Failed to parse AI results", data);
+    const fieldConfig: Record<
+      Exclude<StudioMode, 'radar'>,
+      {
+        titleLabel: string;
+        titlePlaceholder: string;
+        descLabel: string;
+        descPlaceholder: string;
+        parentLabel?: string;
+        parentOptions?: { id: string; label: string }[];
       }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsDailyLoading(false);
-    }
+    > = {
+      character: {
+        titleLabel: 'Character Name',
+        titlePlaceholder: 'e.g. Ninja Hamster',
+        descLabel: 'Appearance & Personality Prompt',
+        descPlaceholder: 'Describe outfits, vibe, colors, props, and art style...',
+        parentLabel: 'Link to Brand (Optional)',
+        parentOptions: brandOptions,
+      },
+      merch: {
+        titleLabel: 'Design Title',
+        titlePlaceholder: 'e.g. Midnight Ninja Drop',
+        descLabel: 'Merch Artwork Prompt',
+        descPlaceholder: 'Describe the graphic you want printed on your merch...',
+      },
+      story: {
+        titleLabel: 'Book Title',
+        titlePlaceholder: 'e.g. The Midnight Bounce',
+        descLabel: 'Scene / Illustration Prompt',
+        descPlaceholder: 'What happens on this spread? Used by Claude & Gemini...',
+        parentLabel: 'Link to World (Optional)',
+        parentOptions: worldOptions,
+      },
+      brand: {
+        titleLabel: 'Brand Name',
+        titlePlaceholder: 'e.g. Galactic Guardians',
+        descLabel: 'Brand Style & Mission',
+        descPlaceholder: 'Describe visual style, colors, and target audience...',
+        parentLabel: 'Link to World (Optional)',
+        parentOptions: worldOptions,
+      },
+      world: {
+        titleLabel: 'World Name',
+        titlePlaceholder: 'e.g. Starlight Archipelago',
+        descLabel: 'World Overview & Vibe',
+        descPlaceholder: 'Floating crystal islands, playful sky-ships, ancient magic...',
+      },
+    };
+
+    const cfg = fieldConfig[mode];
+
+    const extraMerchControls =
+      mode === 'merch' && availableTemplates.length > 0 ? (
+        <div className="space-y-2">
+          <label className="text-[11px] font-black uppercase tracking-wider block" style={{ color: 'var(--studio-text-muted)' }}>
+            Fulfillable Vendor Template
+          </label>
+          <select
+            value={selectedTemplateId}
+            onChange={(e) => setSelectedTemplateId(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl border text-xs font-semibold outline-none focus:border-amber-500"
+            style={{
+              backgroundColor: 'var(--studio-surface-muted)',
+              borderColor: 'var(--studio-border)',
+              color: 'var(--studio-text)',
+            }}
+          >
+            {availableTemplates.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name} (${t.base_cost})
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : undefined;
+
+    return (
+      <AICopilotPanel
+        mode={mode}
+        titleLabel={cfg.titleLabel}
+        titleValue={title}
+        onTitleChange={setTitle}
+        titlePlaceholder={cfg.titlePlaceholder}
+        descLabel={cfg.descLabel}
+        descValue={description}
+        onDescChange={setDescription}
+        descPlaceholder={cfg.descPlaceholder}
+        parentLabel={cfg.parentLabel}
+        parentOptions={cfg.parentOptions}
+        parentValue={parentLinkId}
+        onParentChange={setParentLinkId}
+        extraControls={extraMerchControls}
+        hasActiveImage={Boolean(displayedImageUrl)}
+        refineInput={refineInput}
+        onRefineInputChange={setRefineInput}
+        isGenerating={isGenerating}
+        generationError={generationError}
+        onGenerateFresh={() => runDraftGeneration({ refine: false })}
+        onRefineCurrent={(chip) => runDraftGeneration({ refine: true, instructionOverride: chip })}
+      />
+    );
   };
 
-  const handleQuery = async () => {
-    if (!query) return;
-    setIsSearching(true);
-    try {
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/radar/query`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: currentUser.id, query })
-      });
-      const data = await response.json();
-      try {
-        const parsed = typeof data === 'string' ? JSON.parse(data.replace(/```json\n?|\n?```/g, '')) : data;
-        setTrends(parsed.niches || parsed);
-        setQuery('');
-      } catch (e) {
-        console.error("Failed to parse AI query results", data);
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setIsSearching(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchDaily();
-  }, []);
-
   return (
-    <div className="max-w-6xl mx-auto animate-in fade-in duration-700">
-      <header className="mb-12 flex justify-between items-end">
-        <div>
-          <h2 className="text-4xl font-black text-rose-600 mb-4 tracking-tight">Personalized Niche Radar 📡</h2>
-          <p className="text-slate-500 font-medium max-w-xl">
-            We've scanned the web for ideas that match your age and interests. These are "Low Difficulty" but high demand!
-          </p>
-        </div>
-        <button onClick={fetchDaily} className="p-4 bg-white border border-slate-200 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-slate-50 transition-all">
-          🔄 Refresh Daily
-        </button>
-      </header>
+    <>
+      <StudioShell
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        mode={mode}
+        onSelectMode={handleSelectMode}
+        currentUser={currentUser}
+        credits={credits}
+        tree={tree}
+        selectedNodeId={selectedNode?.id || null}
+        onSelectTreeNode={handleSelectTreeNode}
+        onNewCreation={handleNewCreation}
+        onSignOut={async () => {
+          await supabase.auth.signOut();
+          router.push('/login');
+        }}
+        breadcrumb={breadcrumb}
+        isSavedEntity={Boolean(selectedNode)}
+        hasUnsavedChanges={hasUnsavedChanges}
+        isSaving={isSaving}
+        canApproveSave={canApproveSave}
+        onApproveSave={handleApproveSave}
+        onDiscard={handleDiscard}
+        onDeleteSaved={selectedNode ? handleDeleteSaved : undefined}
+        drafts={drafts}
+        activeDraftId={activeDraftId}
+        onSelectDraft={setActiveDraftId}
+        onRemoveDraft={handleRemoveDraft}
+        storyPages={mode === 'story' ? storyPages : undefined}
+        activePageIndex={activePageIndex}
+        onSelectStoryPage={setActivePageIndex}
+        onAddStoryPage={() => {
+          setStoryPages((prev) => [
+            ...prev,
+            { title: `Page ${prev.length + 1}`, text: '', illustration_url: null },
+          ]);
+          setActivePageIndex(storyPages.length);
+        }}
+        canvas={renderCanvas()}
+        rightPanel={renderRightPanel()}
+      />
 
-      {isDailyLoading ? (
-        <div className="py-20 text-center space-y-4">
-          <div className="w-16 h-16 border-4 border-rose-500 border-t-transparent rounded-full animate-spin mx-auto"></div>
-          <p className="font-black text-rose-500 uppercase tracking-widest animate-pulse">Scanning the market for your interests...</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-12">
-          {trends.map((t, i) => (
-            <div key={i} className="bg-white p-8 rounded-[2.5rem] border border-slate-100 shadow-xl hover:shadow-2xl transition-all group flex flex-col justify-between">
-              <div>
-                <div className="flex justify-between items-start mb-6">
-                  <span className={`px-4 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border ${
-                    t.difficulty <= 3 ? 'bg-green-100 text-green-600 border-green-200' :
-                    t.difficulty <= 6 ? 'bg-amber-100 text-amber-600 border-amber-200' :
-                    'bg-rose-100 text-rose-600 border-rose-200'
-                  }`}>
-                    Difficulty: {t.difficulty}/10
-                  </span>
-                  <span className="bg-blue-100 text-blue-600 px-4 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border border-blue-200">
-                    High Demand 🔥
-                  </span>
-                </div>
-                <h3 className="text-2xl font-black mb-2 text-slate-900 group-hover:text-rose-600 transition-colors">{t.niche}</h3>
-                <p className="text-slate-500 text-sm leading-relaxed mb-4">{t.why_its_hot}</p>
-                <div className="flex flex-wrap gap-2 mb-6">
-                  {t.suggested_keywords?.split(',').map((k: string) => (
-                    <span key={k} className="text-[10px] font-bold text-slate-400 bg-slate-50 px-2 py-1 rounded-lg">#{k.trim()}</span>
-                  ))}
-                </div>
-              </div>
-              <div className="space-y-3 pt-6 border-t border-slate-50">
-                <div className="flex justify-between items-center text-xs">
-                  <span className="font-black text-slate-400 uppercase tracking-widest">Potential Profit</span>
-                  <span className="font-black text-green-600">{t.profit_potential}</span>
-                </div>
-                <button 
-                  onClick={() => setView('quick-design')} 
-                  className="w-full py-4 bg-slate-900 text-white rounded-2xl font-black text-sm uppercase tracking-widest hover:bg-rose-600 transition-all shadow-lg"
-                >
-                  Design This Now →
-                </button>
-              </div>
-            </div>
-          ))}
+      {/* Non-blocking Floating Toast */}
+      {toast && (
+        <div className="fixed bottom-28 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-slate-900 text-white text-xs font-black tracking-wide shadow-2xl border border-indigo-400/40">
+          ✨ {toast}
         </div>
       )}
-
-      {/* Chat Section */}
-      <div className="bg-slate-900 rounded-[3rem] p-10 text-white shadow-2xl">
-        <div className="flex items-center gap-4 mb-8">
-          <div className="w-12 h-12 bg-rose-500 rounded-2xl flex items-center justify-center text-2xl">💬</div>
-          <div>
-            <h3 className="text-xl font-black">Deep Dive Research</h3>
-            <p className="text-slate-400 text-sm font-medium">Ask specific questions about a niche or product idea.</p>
-          </div>
-        </div>
-        <div className="flex gap-4">
-          <input 
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleQuery()}
-            placeholder="e.g. 'Show me trends for dog-themed stickers for 10 year olds'"
-            className="flex-1 bg-white/5 border border-white/10 p-5 rounded-2xl text-white outline-none focus:border-rose-500 transition-all"
-          />
-          <button 
-            onClick={handleQuery}
-            disabled={isSearching || !query}
-            className="px-10 py-5 bg-rose-500 text-white rounded-2xl font-black uppercase tracking-widest hover:bg-rose-400 disabled:opacity-50 transition-all"
-          >
-            {isSearching ? 'Searching...' : 'Search'}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function Card({ title, desc, icon, color, onClick }: { title: string, desc: string, icon: string, color: string, onClick: () => void }) {
-  return (
-    <button 
-      onClick={onClick}
-      className="group bg-white p-8 rounded-[2rem] border border-slate-100 shadow-sm hover:shadow-2xl hover:border-slate-200 transition-all text-left flex flex-col justify-between aspect-square"
-    >
-      <div>
-        <div className={`w-16 h-16 ${color} rounded-2xl flex items-center justify-center text-3xl mb-6 shadow-lg group-hover:scale-110 transition-transform`}>
-          {icon}
-        </div>
-        <h3 className="text-2xl font-black mb-2">{title}</h3>
-        <p className="text-slate-500 leading-relaxed">{desc}</p>
-      </div>
-      <div className="text-sm font-black text-slate-400 group-hover:text-slate-900 transition-colors uppercase tracking-widest">
-        Create →
-      </div>
-    </button>
+    </>
   );
 }

@@ -15,11 +15,12 @@
 - **User Configuration:** Per-user UI preferences, scoped parental rules, and Adult Mode flags are stored in `AppConfig`.
 
 ## 3. Data Flow
-1. **Research (Optional):** Creator uses the Personalized AI Niche Radar (`/radar/daily`, `/radar/query`), cached once per 24h in `ResearchLog`.
-2. **Design & Franchise Building:** Creator builds Worlds, Brands, 3D-posed Characters, Snapshots, and Story Lab chapters in `droplab-creator`.
-3. **Permanent Storage & Audit:** `AIOrchestrator` routes visuals to Imagen 3, prose to Claude 3.5 Sonnet, and lore/research to Gemini 1.5 Pro; generated images are synced via `StorageManager` to Supabase Storage and logged to `AssetStorage` and `AuditLedger`.
-4. **Review & Vendor Check:** Assets respect approval flags (`require_approval`) and vendor print-zone capabilities (`/org/{org_id}/available-templates`, `/marketplaces/analyze-cost`).
-5. **Listing:** `api` pushes products across 3 Marketplace Buckets (Direct API: Etsy/Amazon/eBay/TikTok; Managed All-in-One: KDP/Merch/Redbubble/Teepublic; POD Developer APIs: Printify/Printful + Web E-Commerce feeds).
+1. **Research (Optional):** Creator uses the Personalized AI Niche Radar (`/radar/daily`, `/radar/query`), cached once per 24h in `ResearchLog`, with one-click handoff to the Merch Canvas.
+2. **Unified Studio Workspace & Ephemeral Draft Flow:** `droplab-creator` lands directly in a modular Studio Workspace featuring a Light Youthful default theme (with persistent Dark Studio toggle via `AppConfig.ui_settings`), collapsible Universe Tree explorer, central creation canvas (2D Animated Character Stage, POD Merch Mockup Canvas with Design Boundary & Business Eye, Two-Page Story Spread, Brand/World Forge), right AI Co-Pilot panel, and bottom Draft/Page filmstrip.
+3. **Draft → Fine-Tune → Approve & Save:** First generations and multimodal image-to-image refinements hit `POST /ai/draft-image` (`persist=False`), returning ephemeral base64 previews without polluting PostgreSQL or Supabase Storage. Only when the user clicks **Approve & Save** are bytes persisted via `StorageManager` to `droplab-assets`, recorded in `AssetStorage`/`AuditLedger`, and saved to the Universe Tree (`POST /characters/create`, `POST /designs/save`, `POST /books/save`, `POST /brands/create`, `POST /worlds/forge`, or Pydantic `PATCH`/`DELETE` endpoints when editing saved items).
+4. **AI Routing:** `AIOrchestrator` routes live visuals and image-to-image edits to `gemini-nano-banana-3`, story prose to Claude (`claude-sonnet-5-6`), and world lore/market research to Gemini Flash (`gemini-flash-latest`).
+5. **Review & Vendor Check:** Assets respect approval flags (`require_approval`) and vendor print-zone capabilities (`/org/{org_id}/available-templates`, `/marketplaces/analyze-cost`).
+6. **Listing:** `api` pushes products across 3 Marketplace Buckets (Direct API: Etsy/Amazon/eBay/TikTok; Managed All-in-One: KDP/Merch/Redbubble/Teepublic; POD Developer APIs: Printify/Printful + Web E-Commerce feeds).
 
 ## 4. Development Standards
 - **API First:** Use Pydantic models for all request/response schemas in FastAPI.

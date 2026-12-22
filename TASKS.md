@@ -12,13 +12,15 @@
 
 ## Phase 2: Design & AI 🎨
 - [x] Prototype AI Logo/Brand Generator (Logo Lab)
-- [x] Multi-AI Orchestrator (Imagen 3, Claude 3.5 Sonnet, Gemini 1.5 Pro)
-- [x] 3D Character Studio (glTF viewer, Pose Preset System, Lore-Consistent Snapshots, AI Outfit Preview/Approve)
+- [x] Multi-AI Orchestrator (Gemini Image Gen + Image-to-Image Refinement, Claude Story Engine, Gemini Flash Research)
+- [x] 2D Animated Character Stage (5 animated poses, 2.5D pointer tilt, Lore-Consistent Snapshots, AI Outfit Preview/Approve)
+- [x] Unified Studio Workspace (Light Youthful default + Dark Studio theme toggle, Collapsible Universe Tree, Merch Design Boundary & Business Eye, Two-Page Story Spread, Bottom Draft/Page Filmstrip)
+- [x] Ephemeral Pre-Save Draft → Fine-Tune → Approve & Save Flow (zero DB pollution for scrapped drafts, click-to-edit saved tree items)
 - [x] Story Lab (Chapter Writing Engine + Character-to-Story Illustration Sync)
 - [x] Personalized AI Trend & Niche Radar (Daily cache + chat research)
 - [x] Shared Library System (Asset sharing permissions & shared vault)
 - [ ] Co-op Groups & Social Features (Friends, Groups)
-- [ ] Connect Live Imagen 3 Vertex/GenAI Endpoint (replace mock placeholder URL)
+- [x] Connect Live Gemini Image Endpoint (`gemini-nano-banana-3` live bytes + Supabase Storage upload)
 
 ## Phase 3: Parent & Adult Dashboard 🛡️
 - [x] Auth System (Multi-role schema: Admin, Creator)
