@@ -1,18 +1,42 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { supabase } from '@/lib/supabase';
 
 export default function SharedLibrary() {
   const [designs, setDesigns] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [filter, setFilter] = useState('all'); // 'all', 'family', 'public'
+  const [currentUser, setCurrentUser] = useState<any>(null);
 
-  const userId = 1; // Mocking user ID
+  useEffect(() => {
+    const checkUser = async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session) {
+        try {
+          const profileResp = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/auth/profile/${session.user.id}`);
+          if (profileResp.ok) {
+            const userData = await profileResp.json();
+            setCurrentUser(userData);
+          }
+        } catch (e) {
+          console.error('Failed to fetch profile in library:', e);
+        }
+      }
+    };
+    checkUser();
+  }, []);
+
+  const userId = currentUser?.id;
 
   const fetchShared = async () => {
+    if (!userId) {
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     try {
-      const response = await fetch(`http://localhost:8000/library/shared?user_id=${userId}`);
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/library/shared?user_id=${userId}`);
       const data = await response.json();
       setDesigns(data);
     } catch (error) {
@@ -24,7 +48,7 @@ export default function SharedLibrary() {
 
   useEffect(() => {
     fetchShared();
-  }, []);
+  }, [userId]);
 
   return (
     <main className="min-h-screen bg-slate-50 p-8 font-sans">

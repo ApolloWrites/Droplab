@@ -4,12 +4,14 @@ from sqlalchemy.orm import sessionmaker
 import os
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(override=True)
 
 raw_database_url = os.getenv("DATABASE_URL", "sqlite:///./droplab.db")
 # SQLAlchemy 2.x requires postgresql:// rather than legacy postgres://
 if raw_database_url.startswith("postgres://"):
-    DATABASE_URL = raw_database_url.replace("postgres://", "postgresql://", 1)
+    DATABASE_URL = raw_database_url.replace("postgres://", "postgresql+psycopg2://", 1)
+elif raw_database_url.startswith("postgresql://"):
+    DATABASE_URL = raw_database_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 else:
     DATABASE_URL = raw_database_url
 
